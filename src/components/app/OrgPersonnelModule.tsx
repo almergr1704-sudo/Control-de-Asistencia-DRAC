@@ -71,7 +71,8 @@ import {
   Vacacion,
   ConsolidatedEmployeeProfile,
 } from '../../types';
-import { getApiUrl } from '../../utils/apiConfig';
+import { apiFetch } from '../../lib/apiClient';
+import { isBossOrDirectorRole, isHrAdminRole, isHrOrAttendanceRole, normalizeRole } from '../../utils/roleUtils';
 import { syncEmployeeToDevice, disableUserOnDevice } from '../../utils/zktecoEngine';
 import { DataPolicyConfirmModal, DataPolicyConfirmConfig } from './DataPolicyModal';
 import { getEmployeeAssignedRoles } from '../../utils/encargaturaUtils';
@@ -189,8 +190,8 @@ export const OrgPersonnelModule: React.FC<OrgPersonnelModuleProps> = ({
     'EMPLOYEES' | 'DEPENDENCIAS' | 'DIRECCIONES' | 'AREAS' | 'CARGOS' | 'RESPONSABLES' | 'CARGA_MASIVA'
   >('EMPLOYEES');
 
-  // RBAC Permission Check: ADMIN_GENERAL, HR_ADMIN, and JEFE_RRHH can manage organizational and personnel records
-  const canManageOrg = activeRole === 'ADMIN_GENERAL' || activeRole === 'HR_ADMIN' || activeRole === 'JEFE_RRHH';
+  // RBAC Permission Check: SUPER_ADMIN, ADMINISTRADOR_SISTEMA, JEFE_RRHH, and RRHH can manage organizational and personnel records
+  const canManageOrg = isHrAdminRole(activeRole);
 
   // BULK UPLOAD MODAL STATE
   const [showBulkModal, setShowBulkModal] = useState(false);
@@ -352,10 +353,10 @@ export const OrgPersonnelModule: React.FC<OrgPersonnelModuleProps> = ({
       if (empFilterEstado === 'INACTIVE' && emp.active) return false;
       if (empFilterRole !== 'ALL') {
         const assigned = getEmployeeAssignedRoles(emp);
-        if (emp.role !== empFilterRole && !assigned.includes(empFilterRole as RoleType)) return false;
+        if (normalizeRole(emp.role) !== empFilterRole && !assigned.includes(empFilterRole as RoleType)) return false;
       }
-      if (empFilterIsJefe === 'YES' && !emp.is_jefe_director && emp.role !== 'JEFE') return false;
-      if (empFilterIsJefe === 'NO' && (emp.is_jefe_director || emp.role === 'JEFE')) return false;
+      if (empFilterIsJefe === 'YES' && !emp.is_jefe_director && !isBossOrDirectorRole(emp.role)) return false;
+      if (empFilterIsJefe === 'NO' && (emp.is_jefe_director || isBossOrDirectorRole(emp.role))) return false;
       if (empFilterHireDateStart && emp.hire_date < empFilterHireDateStart) return false;
       if (empFilterHireDateEnd && emp.hire_date > empFilterHireDateEnd) return false;
       return true;
@@ -649,15 +650,8 @@ export const OrgPersonnelModule: React.FC<OrgPersonnelModuleProps> = ({
   const [profileModalTab, setProfileModalTab] = useState<'GENERAL' | 'BIOMETRICO' | 'ASISTENCIA'>('GENERAL');
   const [openEmpActionMenuId, setOpenEmpActionMenuId] = useState<string | null>(null);
 
-  const canViewSensitivePersonal = [
-    'ADMIN_GENERAL',
-    'HR_ADMIN',
-    'JEFE_RRHH',
-    'DIRECTOR_GENERAL',
-    'CONTROL_ASISTENCIA',
-    'JEFE',
-    'SUPERVISOR',
-  ].includes(activeRole);
+  const canViewSensitivePersonal =
+    isHrOrAttendanceRole(activeRole) || isBossOrDirectorRole(activeRole);
 
   React.useEffect(() => {
     if (!selectedEmpForDetail) {
@@ -767,8 +761,8 @@ export const OrgPersonnelModule: React.FC<OrgPersonnelModuleProps> = ({
 
     setEmpProfileData(buildFallbackProfile());
     setEmpProfileLoading(true);
-    fetch(
-      getApiUrl(`/api/employees/${encodeURIComponent(emp.id)}/profile?viewerRole=${encodeURIComponent(activeRole)}`)
+    apiFetch(
+      `/api/employees/${encodeURIComponent(emp.id)}/profile?viewerRole=${encodeURIComponent(normalizeRole(activeRole))}`
     )
       .then((r) => (r.ok ? r.json() : null))
       .then((json) => {
@@ -813,8 +807,8 @@ export const OrgPersonnelModule: React.FC<OrgPersonnelModuleProps> = ({
     return employees
       .map((emp) => {
         const assignedRoles = getEmployeeAssignedRoles(emp);
-        const isDirectRole = emp.role === 'JEFE' || emp.role === 'SUPERVISOR';
-        const isAssignedRole = assignedRoles.includes('JEFE') || assignedRoles.includes('SUPERVISOR');
+        const isDirectRole = isBossOrDirectorRole(emp.role);
+        const isAssignedRole = assignedRoles.some((r) => isBossOrDirectorRole(r));
 
         const activeEnc = (encargaturas || []).find(
           (enc) =>
@@ -1044,7 +1038,7 @@ export const OrgPersonnelModule: React.FC<OrgPersonnelModuleProps> = ({
   // RESET PASSWORD MODAL STATE (ADMIN / HR)
   const [showResetPasswordModal, setShowResetPasswordModal] = useState(false);
   const [selectedEmpForPasswordReset, setSelectedEmpForPasswordReset] = useState<Employee | null>(null);
-  const [resetNewPassword, setResetNewPassword] = useState('123456');
+  const [resetNewPassword, setResetNewPassword] = useState('');
   const [showResetPasswordEye, setShowResetPasswordEye] = useState(false);
 
   // --- HANDLERS FOR MODALS & SUBMITS ---
@@ -1807,7 +1801,7 @@ export const OrgPersonnelModule: React.FC<OrgPersonnelModuleProps> = ({
                                               onClick={() => {
                                                 setOpenEmpActionMenuId(null);
                                                 setSelectedEmpForPasswordReset(emp);
-                                                setResetNewPassword('123456');
+                                                setResetNewPassword('');
                                                 setShowResetPasswordEye(false);
                                                 setShowResetPasswordModal(true);
                                               }}
@@ -4938,7 +4932,7 @@ export const OrgPersonnelModule: React.FC<OrgPersonnelModuleProps> = ({
                   <span>Flujo de Seguridad Obligatorio</span>
                 </div>
                 <p className="text-slate-300 leading-relaxed">
-                  Al restablecer la contraseña temporal (definible libremente, ej: <code>123456</code>), el estado del usuario volverá a <strong>"Primer Ingreso: Pendiente"</strong>. Al iniciar sesión, la plataforma exigirá obligatoriamente el cambio de contraseña aplicando las directivas de seguridad.
+                  Al restablecer la contraseña temporal (definida explícitamente por el administrador), el estado del usuario volverá a <strong>"Primer Ingreso: Pendiente"</strong>. Al iniciar sesión, la plataforma exigirá obligatoriamente el cambio de contraseña aplicando las directivas de seguridad.
                 </p>
               </div>
 
@@ -4955,7 +4949,7 @@ export const OrgPersonnelModule: React.FC<OrgPersonnelModuleProps> = ({
                       setResetNewPassword(e.target.value);
                       if (resetPasswordError) setResetPasswordError(null);
                     }}
-                    placeholder="Ej: 123456"
+                    placeholder="Ingrese nueva contraseña temporal"
                     className="w-full bg-[#060709] border border-slate-800 rounded-lg pl-3 pr-10 py-2.5 text-xs text-white font-mono focus:border-indigo-500 focus:outline-none"
                   />
                   <button

@@ -31,10 +31,6 @@ export const Navbar: React.FC<NavbarProps> = ({
 }) => {
   const handleRoleChange = (role: RoleType) => {
     setActiveRole(role);
-    if (role === 'EMPLOYEE') setActiveUserDni('71234567');
-    if (role === 'SUPERVISOR') setActiveUserDni('45891234');
-    if (role === 'HR_ADMIN') setActiveUserDni('40123987');
-    if (role === 'SECURITY_GUARD') setActiveUserDni('41987654');
   };
 
   const navItems = [
@@ -88,48 +84,48 @@ export const Navbar: React.FC<NavbarProps> = ({
               </div>
               <div className="flex items-center gap-1">
                 <button
-                  onClick={() => handleRoleChange('HR_ADMIN')}
+                  onClick={() => handleRoleChange('RRHH')}
                   className={`px-2.5 py-1 text-[11px] rounded font-medium transition-all ${
-                    activeRole === 'HR_ADMIN'
+                    activeRole === 'RRHH'
                       ? 'bg-indigo-600 text-white font-semibold shadow-sm'
                       : 'text-slate-400 hover:text-slate-200 hover:bg-slate-800/60'
                   }`}
-                  title="Administrador RRHH - Control Total CRUD"
+                  title="Especialista RRHH - Control Total CRUD"
                 >
-                  Admin RRHH
+                  RRHH
                 </button>
                 <button
-                  onClick={() => handleRoleChange('SUPERVISOR')}
+                  onClick={() => handleRoleChange('JEFE_AREA')}
                   className={`px-2.5 py-1 text-[11px] rounded font-medium transition-all ${
-                    activeRole === 'SUPERVISOR'
+                    activeRole === 'JEFE_AREA'
                       ? 'bg-amber-600 text-white font-semibold shadow-sm'
                       : 'text-slate-400 hover:text-slate-200 hover:bg-slate-800/60'
                   }`}
-                  title="Jefe Inmediato - VoBo Papeletas"
+                  title="Jefe de Área - VoBo Papeletas"
                 >
                   Jefe Área
                 </button>
                 <button
-                  onClick={() => handleRoleChange('EMPLOYEE')}
+                  onClick={() => handleRoleChange('TRABAJADOR')}
                   className={`px-2.5 py-1 text-[11px] rounded font-medium transition-all ${
-                    activeRole === 'EMPLOYEE'
+                    activeRole === 'TRABAJADOR'
                       ? 'bg-slate-700 text-white font-semibold shadow-sm'
                       : 'text-slate-400 hover:text-slate-200 hover:bg-slate-800/60'
                   }`}
-                  title="Colaborador - Vista Personal"
+                  title="Trabajador - Vista Personal"
                 >
-                  Empleado
+                  Trabajador
                 </button>
                 <button
-                  onClick={() => handleRoleChange('SECURITY_GUARD')}
+                  onClick={() => handleRoleChange('VIGILANCIA')}
                   className={`px-2.5 py-1 text-[11px] rounded font-medium transition-all ${
-                    activeRole === 'SECURITY_GUARD'
+                    activeRole === 'VIGILANCIA'
                       ? 'bg-emerald-600 text-white font-semibold shadow-sm'
                       : 'text-slate-400 hover:text-slate-200 hover:bg-slate-800/60'
                   }`}
                   title="Garita / Vigilancia - Marcaciones Reales"
                 >
-                  Garita
+                  Vigilancia
                 </button>
               </div>
             </div>

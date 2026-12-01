@@ -2,10 +2,9 @@ import React, { useState } from 'react';
 import { Employee, RoleType } from '../../types';
 import {
   validatePasswordPolicy,
-  hashPassword,
-  verifyPassword,
   getEmployeeAssignedRoles,
 } from '../../utils/userAuthUtils';
+import { getRoleLabel } from '../../utils/roleUtils';
 import { changePasswordPermanently } from '../../services/authService';
 import {
   X,
@@ -103,7 +102,7 @@ export const UserProfileModal: React.FC<UserProfileModalProps> = ({
       onUpdateEmployee(result.employee);
       onRecordAudit(
         'CAMBIO_CONTRASENA_PROPIA',
-        `El usuario @${employee.username || employee.dni} actualizó su contraseña personal de forma segura (Supabase Auth JWT).`
+        `El usuario @${employee.username || employee.dni} actualizó su contraseña personal de forma segura (API Institucional JWT).`
       );
 
       setSuccessMessage('¡Su contraseña ha sido actualizada y delegada permanentemente al servidor de autenticación!');
@@ -264,7 +263,7 @@ export const UserProfileModal: React.FC<UserProfileModalProps> = ({
                       }`}
                     >
                       <Check className="w-3 h-3 text-emerald-400" />
-                      {r} {r === activeRole && '(Activo en sesión)'}
+                      {getRoleLabel(r)} {r === activeRole && '(Activo en sesión)'}
                     </span>
                   ))}
                 </div>

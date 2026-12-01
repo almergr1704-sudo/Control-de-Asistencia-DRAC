@@ -10,7 +10,8 @@ import {
   AsistenciaEstado,
 } from '../types';
 import { evaluatePunchesForSchedule } from './shiftCalculations';
-import { getApiUrl } from './apiConfig';
+import { apiFetch } from '../lib/apiClient';
+import { isSuperOrSystemAdmin } from './roleUtils';
 
 /**
  * Calculates time difference in minutes between two "HH:MM" strings
@@ -250,7 +251,7 @@ export async function testZkTecoConnection(
     { stage: 6, name: 'Lectura de usuarios registrados en el biométrico', status: 'SKIPPED', message: 'Omitido: parámetros de red no válidos.' },
     { stage: 7, name: 'Lectura y extracción de marcaciones en el reloj', status: 'SKIPPED', message: 'Omitido: parámetros de red no válidos.' },
     { stage: 8, name: 'Procesamiento y deduplicación de marcaciones', status: 'SKIPPED', message: 'Omitido: parámetros de red no válidos.' },
-    { stage: 9, name: 'Sincronización y persistencia en Supabase', status: 'SKIPPED', message: 'Omitido: parámetros de red no válidos.' },
+    { stage: 9, name: 'Sincronización y persistencia en PostgreSQL central', status: 'SKIPPED', message: 'Omitido: parámetros de red no válidos.' },
     { stage: 10, name: 'Verificación de registros guardados en base de datos', status: 'SKIPPED', message: 'Omitido: parámetros de red no válidos.' },
   ];
 
@@ -288,7 +289,7 @@ export async function testZkTecoConnection(
     try {
       const realDiagnosis = await electronAPI.diagnoseZkDevice(cleanIp, targetPort, timeoutMs, model, finalSerial, numericCommKey);
 
-      // Si la conexión al biométrico fue exitosa y trajo marcaciones, sincronizarlas a Supabase
+      // Si la conexión al biométrico fue exitosa y trajo marcaciones, sincronizarlas con el servidor central
       let savedCount = 0;
       let newCount = 0;
 
@@ -296,39 +297,24 @@ export async function testZkTecoConnection(
         try {
           const punchesRead = await electronAPI.readZkDevicePunches(cleanIp, targetPort, 5000, numericCommKey);
           if (punchesRead.success && Array.isArray(punchesRead.punches) && punchesRead.punches.length > 0) {
-            const { supabase } = await import('../lib/supabaseClient');
-            const { data: existingRows } = await supabase
-              .from('marcaciones_raw')
-              .select('id, employee_dni, timestamp')
-              .eq('device_sn', finalSerial);
-
-            const existingKeys = new Set((existingRows || []).map((r: any) => `${r.employee_dni}_${r.timestamp}`));
-            const toInsert = punchesRead.punches.filter((p: any) => !existingKeys.has(`${p.employee_dni}_${p.timestamp}`));
-
-            newCount = toInsert.length;
-
-            if (toInsert.length > 0) {
-              const rowsToSave = toInsert.map((p: any) => ({
+            const ingestRes = await apiFetch('/api/zkteco/ingest-punches', {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({
                 device_id: deviceId || 'zk-dev-01',
                 device_sn: finalSerial,
                 device_name: model,
-                employee_dni: p.employee_dni,
-                timestamp: p.timestamp,
-                punch_type: p.punch_type || 'AUTO',
-                verify_mode: p.verify_mode || 'FINGERPRINT',
-                processed: false,
-                validation_status: 'VALIDA',
-                raw_payload: p.raw_record,
-              }));
-
-              const { error: insertErr } = await supabase.from('marcaciones_raw').insert(rowsToSave);
-              if (!insertErr) {
-                savedCount = rowsToSave.length;
-              }
+                punches: punchesRead.punches,
+              }),
+            });
+            if (ingestRes.ok) {
+              const ingestData = await ingestRes.json().catch(() => null);
+              newCount = Number(ingestData?.new_count ?? punchesRead.punches.length);
+              savedCount = Number(ingestData?.saved_count ?? newCount);
             }
           }
-        } catch (_) {
-          // Si falla la inserción en Supabase, no romper el diagnóstico del marcador
+        } catch {
+          // Si falla la ingesta al servidor central, no romper el diagnóstico del marcador
         }
       }
 
@@ -348,7 +334,7 @@ export async function testZkTecoConnection(
         { stage: 6, name: 'Lectura de usuarios registrados en el biométrico', status: 'SKIPPED', message: 'Omitido: error en driver local.' },
         { stage: 7, name: 'Lectura y extracción de marcaciones en el reloj', status: 'SKIPPED', message: 'Omitido: error en driver local.' },
         { stage: 8, name: 'Procesamiento y deduplicación de marcaciones', status: 'SKIPPED', message: 'Omitido: error en driver local.' },
-        { stage: 9, name: 'Sincronización y persistencia en Supabase', status: 'SKIPPED', message: 'Omitido: error en driver local.' },
+        { stage: 9, name: 'Sincronización y persistencia en PostgreSQL central', status: 'SKIPPED', message: 'Omitido: error en driver local.' },
         { stage: 10, name: 'Verificación de registros guardados en base de datos', status: 'SKIPPED', message: 'Omitido: error en driver local.' },
       ];
 
@@ -427,7 +413,7 @@ export async function testZkTecoConnection(
     },
     {
       stage: 9,
-      name: 'Sincronización y persistencia en Supabase',
+      name: 'Sincronización y persistencia en PostgreSQL central',
       status: 'SKIPPED',
       message: 'Omitido: reservado para la aplicación de escritorio Windows.',
     },
@@ -483,7 +469,7 @@ export async function syncEmployeeToDevice(
   const nowStr = new Date().toLocaleString('es-PE', { timeZone: 'America/Lima' });
 
   try {
-    const res = await fetch(getApiUrl('/api/zkteco/sync-user'), {
+    const res = await apiFetch('/api/zkteco/sync-user', {
       method: 'POST',
       headers: {
         'Content-Type': 'application/json',
@@ -498,7 +484,7 @@ export async function syncEmployeeToDevice(
         employeeDni: employee.dni,
         biometricUserId: userId,
         name: fullName,
-        privilege: employee.role === 'ADMIN_GENERAL' ? 14 : 0, // 14: Admin, 0: Normal User
+        privilege: isSuperOrSystemAdmin(employee.role) ? 14 : 0, // 14: Admin, 0: Normal User
         password: employee.zkteco_pin || '',
         card: '',
         enabled: employee.active,
@@ -535,7 +521,7 @@ export async function syncBatchEmployeesToDevice(
   device: DispositivoZkTeco
 ): Promise<{ success: boolean; total: number; synced_count: number; error_count: number; message: string; details: any[] }> {
   try {
-    const res = await fetch(getApiUrl('/api/zkteco/sync-batch'), {
+    const res = await apiFetch('/api/zkteco/sync-batch', {
       method: 'POST',
       headers: {
         'Content-Type': 'application/json',
@@ -551,7 +537,7 @@ export async function syncBatchEmployeesToDevice(
           employeeDni: emp.dni,
           biometricUserId: emp.biometric_user_id || emp.codigo_trabajador.replace(/[^0-9]/g, '').padStart(6, '0') || emp.dni,
           name: `${emp.first_name} ${emp.last_name}`.trim(),
-          privilege: emp.role === 'ADMIN_GENERAL' ? 14 : 0,
+          privilege: isSuperOrSystemAdmin(emp.role) ? 14 : 0,
           password: emp.zkteco_pin || '',
           enabled: emp.active,
         })),
@@ -598,7 +584,7 @@ export async function disableUserOnDevice(
 ): Promise<{ success: boolean; message: string }> {
   const userId = employee.biometric_user_id || employee.dni;
   try {
-    const res = await fetch(getApiUrl('/api/zkteco/disable-user'), {
+    const res = await apiFetch('/api/zkteco/disable-user', {
       method: 'POST',
       headers: {
         'Content-Type': 'application/json',
@@ -636,7 +622,7 @@ export async function fetchUsersFromDevice(
   device: DispositivoZkTeco
 ): Promise<{ success: boolean; users: any[]; message?: string }> {
   try {
-    const res = await fetch(getApiUrl('/api/zkteco/get-users'), {
+    const res = await apiFetch('/api/zkteco/get-users', {
       method: 'POST',
       headers: {
         'Content-Type': 'application/json',
@@ -669,7 +655,7 @@ export async function fetchPunchesFromDevice(
   endDate?: string
 ): Promise<{ success: boolean; punches: any[]; message?: string }> {
   try {
-    const res = await fetch(getApiUrl('/api/zkteco/get-punches'), {
+    const res = await apiFetch('/api/zkteco/get-punches', {
       method: 'POST',
       headers: {
         'Content-Type': 'application/json',

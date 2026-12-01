@@ -4,74 +4,62 @@ import { Shield, Check, X, Lock, Info, Key, Eye, Edit3, UserCheck } from 'lucide
 import { RoleType } from '../types';
 
 export const RbacMatrix: React.FC = () => {
-  const [selectedRole, setSelectedRole] = useState<RoleType>('EMPLOYEE');
+  const [selectedRole, setSelectedRole] = useState<RoleType>('TRABAJADOR');
 
-  const roleDescriptions: Record<string, { title: string; badge: string; desc: string; focus: string }> = {
-    ADMIN_GENERAL: {
-      title: 'Administrador General',
-      badge: 'Acceso Total a Módulos y Parámetros',
-      desc: 'Acceso global para administración de usuarios, roles, parámetros, biométricos y auditoría. Sin embargo, no modifica directamente marcaciones biométricas crudas ni archivos históricos.',
-      focus: 'Mínimo privilegio sobre registros biométricos crudos e históricos.',
+  const roleDescriptions: Record<RoleType, { title: string; badge: string; desc: string; focus: string }> = {
+    SUPER_ADMIN: {
+      title: 'Super Administrador',
+      badge: 'Control Integral y Colectores Biométricos',
+      desc: 'Acceso global para administración de usuarios, roles, colectores biométricos, parámetros y auditoría. No altera registros biométricos históricos.',
+      focus: 'Mínimo privilegio sobre marcaciones crudas e historial.',
     },
-    TRABAJADOR: {
-      title: 'Trabajador Base DRAC',
-      badge: 'Read-Only + Solicitud de Papeletas',
-      desc: 'Consulta su información de asistencia, marcaciones y saldo vacacional. Puede crear solicitudes de papeleta con firma digital.',
-      focus: 'Read-Only datos propios + Solicitud de papeleta.',
-    },
-    JEFE: {
-      title: 'Jefe / Responsable de Unidad',
-      badge: 'VoBo Nivel 1 (Ámbito Restringido)',
-      desc: 'Otorga VoBo a papeletas y supervisa la asistencia exclusivamente del personal de su Dirección u Órgano.',
-      focus: 'Restringido a su ámbito organizacional de Dirección / Área.',
+    ADMINISTRADOR_SISTEMA: {
+      title: 'Administrador del Sistema',
+      badge: 'Administración Técnica e Infraestructura',
+      desc: 'Administración de usuarios, dispositivos ZKTeco, parámetros institucionales y monitoreo de auditoría.',
+      focus: 'Operación técnica y parametrización del sistema.',
     },
     JEFE_RRHH: {
       title: 'Jefe de Recursos Humanos',
       badge: 'Autorización Institucional Final',
-      desc: 'VoBo Nivel 2 a papeletas a nivel de toda la entidad, gestión global de personal y reportes consolidados.',
-      focus: 'Ámbito Toda la Entidad.',
+      desc: 'VoBo Nivel 2 a papeletas y vacaciones en toda la entidad, gestión global de personal y reportes consolidados.',
+      focus: 'Ámbito institucional completo.',
     },
-    VIGILANCIA: {
-      title: 'Seguridad / Vigilancia Garita',
-      badge: 'Control Garita Salida y Retorno',
-      desc: 'Visualiza papeletas autorizadas del día y registra horas reales de salida y retorno (incluye Salida sin retorno).',
-      focus: 'Registro real en Garita de Vigilancia.',
+    RRHH: {
+      title: 'Especialista RRHH',
+      badge: 'Control Global & Aprobación RRHH',
+      desc: 'Acceso total a organización, personal, horarios, turnos, asignación de vacaciones y papeletas.',
+      focus: 'Aprobación final de papeletas + ABM de Horarios y Personal.',
     },
-    DIRECTOR_GENERAL: {
-      title: 'Director General DRAC',
-      badge: 'VoBo Nivel Superior Directivos',
-      desc: 'Otorga VoBo 1º nivel a las papeletas presentadas por los Directores y Jefes de Órgano.',
-      focus: 'Nivel superior de aprobación jerárquica.',
+    DIRECTOR_DEPENDENCIA: {
+      title: 'Director de Dependencia',
+      badge: 'VoBo Nivel Superior Directivo',
+      desc: 'Supervisa la asistencia y aprueba papeletas y vacaciones del personal bajo su dependencia o agencia agraria.',
+      focus: 'Nivel superior de aprobación en su dependencia.',
+    },
+    JEFE_AREA: {
+      title: 'Jefe de Área / Unidad',
+      badge: 'VoBo Nivel 1 (Ámbito Restringido)',
+      desc: 'Otorga VoBo a papeletas y vacaciones y supervisa la asistencia exclusivamente del personal de su Área o Unidad.',
+      focus: 'Lectura de equipo asignado + Escritura en VoBo.',
     },
     CONTROL_ASISTENCIA: {
       title: 'Especialista Control de Asistencia',
-      badge: 'Gestión y Monitoreo de Asistencia',
-      desc: 'Monitoreo de marcaciones, tardanzas, faltas y programación de vacaciones para todo el personal DRAC.',
-      focus: 'Control operativo de asistencia y vacacionales.',
+      badge: 'Gestión y Monitoreo Biométrico',
+      desc: 'Monitoreo de marcaciones en tiempo real, tardanzas, faltas, incidencias y programación de vacaciones.',
+      focus: 'Control operativo de asistencia y dispositivos.',
     },
-    EMPLOYEE: {
-      title: 'Perfil Personal / Empleado Standard',
-      badge: 'Read-Only + Excepción Escritura Papeletas',
-      desc: 'El colaborador puede visualizar exclusivamente su propia información de asistencia, turnos y papeletas.',
-      focus: 'REGLA ESTRICTA: Solo Lectura para todas las entidades.',
-    },
-    SUPERVISOR: {
-      title: 'Perfil Jefe Inmediato / Supervisor de Área',
-      badge: 'Aprobación Nivel 1 (VoBo)',
-      desc: 'Responsable de supervisar la asistencia de su equipo directo y otorgar el Visto Bueno (VoBo).',
-      focus: 'Lectura de equipo asignado + Escritura en VoBo.',
-    },
-    HR_ADMIN: {
-      title: 'Perfil Personal / RRHH Admin',
-      badge: 'Control Global & Aprobación Final',
-      desc: 'Acceso total a la administración de horarios, turnos, asignación de vacaciones y papeletas.',
-      focus: 'Aprobación final de papeletas + ABM de Horarios.',
-    },
-    SECURITY_GUARD: {
-      title: 'Perfil Vigilancia / Control de Garita',
+    VIGILANCIA: {
+      title: 'Vigilancia / Control de Garita',
       badge: 'Operación Real Garita Puerta',
-      desc: 'Operador de control de acceso físico en puerta/garita.',
-      focus: 'Escritura de Hora Real de Salida y Hora Real de Retorno.',
+      desc: 'Visualiza papeletas autorizadas del día y registra horas reales de salida y retorno (incluye salida sin retorno).',
+      focus: 'Escritura exclusiva de Hora Real de Salida y Retorno.',
+    },
+    TRABAJADOR: {
+      title: 'Trabajador Institucional DRAC',
+      badge: 'Read-Only + Solicitud de Papeletas',
+      desc: 'Consulta su información de asistencia, marcaciones y saldo vacacional. Puede crear solicitudes de papeleta y vacaciones.',
+      focus: 'Solo lectura de datos propios + Solicitudes personales.',
     },
   };
 
@@ -95,7 +83,7 @@ export const RbacMatrix: React.FC = () => {
 
         {/* Role Selector Cards */}
         <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3 mt-5">
-          {(['EMPLOYEE', 'SUPERVISOR', 'HR_ADMIN', 'SECURITY_GUARD'] as RoleType[]).map((role) => {
+          {(['TRABAJADOR', 'JEFE_AREA', 'RRHH', 'VIGILANCIA'] as RoleType[]).map((role) => {
             const isSelected = selectedRole === role;
             const info = roleDescriptions[role];
             return (

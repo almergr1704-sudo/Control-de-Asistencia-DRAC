@@ -15,12 +15,9 @@ import {
   Info,
 } from 'lucide-react';
 import { Employee, PasswordPolicy } from '../../types';
-import { supabase } from '../../lib/supabaseClient';
 import { changePasswordPermanently } from '../../services/authService';
 import {
   validatePasswordWithPolicy,
-  hashPassword,
-  verifyPassword,
   PasswordValidationResult,
   DEFAULT_PASSWORD_POLICY,
 } from '../../utils/userAuthUtils';
@@ -63,23 +60,23 @@ export const ForcePasswordChangeModal: React.FC<ForcePasswordChangeModalProps> =
   const [successMessage, setSuccessMessage] = useState('');
   const [isProcessing, setIsProcessing] = useState(false);
 
-  // Validate new password on keystroke against system security policies
   useEffect(() => {
     let isMounted = true;
-    validatePasswordWithPolicy(
-      newPassword,
-      policy,
-      employee.password_hash,
-      employee.password_salt
-    ).then((res) => {
+    validatePasswordWithPolicy(newPassword, policy).then((res) => {
       if (isMounted) {
-        setValidationResult(res);
+        setValidationResult({
+          ...res,
+          rules: {
+            ...res.rules,
+            notPrevious: !currentPassword || newPassword !== currentPassword,
+          },
+        });
       }
     });
     return () => {
       isMounted = false;
     };
-  }, [newPassword, policy, employee.password_hash, employee.password_salt]);
+  }, [newPassword, currentPassword, policy]);
 
   const passwordsMatch = newPassword.length > 0 && newPassword === confirmPassword;
 
@@ -88,44 +85,17 @@ export const ForcePasswordChangeModal: React.FC<ForcePasswordChangeModalProps> =
     setErrorMessage('');
     setSuccessMessage('');
 
-    if (employee.password_hash) {
-      if (!currentPassword) {
-        setErrorMessage('Debe ingresar su contraseña inicial temporal para validar su identidad.');
-        return;
-      }
-      const isCurrentValid = await verifyPassword(
-        currentPassword,
-        employee.password_hash,
-        employee.password_salt
-      );
-      if (!isCurrentValid) {
-        setErrorMessage('La contraseña inicial/temporal ingresada no es correcta.');
-        return;
-      }
-    } else {
-      if (!currentPassword) {
-        setErrorMessage('Debe ingresar su contraseña inicial temporal para validar su identidad.');
-        return;
-      }
-      const isCurrentValid =
-        currentPassword === 'Drac2026' ||
-        currentPassword === 'Drac2026!' ||
-        currentPassword === employee.dni ||
-        currentPassword === '123456';
-      if (!isCurrentValid) {
-        setErrorMessage('La contraseña inicial/temporal ingresada no es correcta.');
-        return;
-      }
+    if (!currentPassword.trim()) {
+      setErrorMessage('Debe ingresar su contraseña actual o temporal para validar su identidad.');
+      return;
     }
 
-    // Re-validate against security policies
-    const res = await validatePasswordWithPolicy(
-      newPassword,
-      policy,
-      employee.password_hash,
-      employee.password_salt
-    );
+    if (policy.prevent_previous_password && newPassword === currentPassword) {
+      setErrorMessage('La nueva contraseña debe ser diferente a la contraseña actual.');
+      return;
+    }
 
+    const res = await validatePasswordWithPolicy(newPassword, policy);
     if (!res.valid) {
       setErrorMessage(res.errors[0] || 'La nueva contraseña no cumple con todas las políticas de seguridad.');
       return;

@@ -6,6 +6,7 @@ import { SortableHeader, SortOrder } from '../common/SortableHeader';
 import { AdvancedSearchFilter, FilterField, FilterSelect, FilterDateRange } from '../common/AdvancedSearchFilter';
 import { EmptyState } from '../common/EmptyState';
 import { hashPassword } from '../../utils/userAuthUtils';
+import { CANONICAL_ROLE_META, CANONICAL_ROLES, getRoleLabel, normalizeRole } from '../../utils/roleUtils';
 
 interface AdminModuleProps {
   auditLogs: AuditLog[];
@@ -61,7 +62,7 @@ export const AdminModule: React.FC<AdminModuleProps> = ({
 
   // Password reset modal state
   const [selectedEmpForReset, setSelectedEmpForReset] = useState<Employee | null>(null);
-  const [resetPasswordValue, setResetPasswordValue] = useState('123456');
+  const [resetPasswordValue, setResetPasswordValue] = useState('');
   const [showResetEye, setShowResetEye] = useState(false);
   const [resetPasswordError, setResetPasswordError] = useState<string | null>(null);
 
@@ -149,7 +150,7 @@ export const AdminModule: React.FC<AdminModuleProps> = ({
         const matchRole = emp.role.toLowerCase().includes(term);
         if (!matchDni && !matchName && !matchArea && !matchCargo && !matchRole) return false;
       }
-      if (userRoleFilter !== 'ALL' && emp.role !== userRoleFilter) return false;
+      if (userRoleFilter !== 'ALL' && normalizeRole(emp.role) !== userRoleFilter) return false;
       if (userAreaFilter !== 'ALL' && emp.area_name !== userAreaFilter) return false;
       return true;
     });
@@ -313,16 +314,10 @@ export const AdminModule: React.FC<AdminModuleProps> = ({
                   setUserCurrentPage(1);
                 }}
                 placeholder="Todos los Roles"
-                options={[
-                  { value: 'ADMIN_GENERAL', label: 'ADMIN_GENERAL (Administrador General)' },
-                  { value: 'JEFE_RRHH', label: 'JEFE_RRHH (Jefe de Recursos Humanos)' },
-                  { value: 'DIRECTOR_GENERAL', label: 'DIRECTOR_GENERAL (Director General Regional)' },
-                  { value: 'JEFE', label: 'JEFE (Jefe de Dirección / Unidad)' },
-                  { value: 'VIGILANCIA', label: 'VIGILANCIA (Garita y Seguridad)' },
-                  { value: 'CONTROL_ASISTENCIA', label: 'CONTROL_ASISTENCIA (Control Asistencia)' },
-                  { value: 'TRABAJADOR', label: 'TRABAJADOR (Servidor Base)' },
-                  { value: 'EMPLOYEE', label: 'EMPLOYEE (Empleado)' },
-                ]}
+                options={CANONICAL_ROLES.map((roleCode) => ({
+                  value: roleCode,
+                  label: `${roleCode} (${getRoleLabel(roleCode)})`,
+                }))}
               />
             </FilterField>
 
@@ -404,7 +399,7 @@ export const AdminModule: React.FC<AdminModuleProps> = ({
                         <td className="p-3 text-slate-400">{emp.area_name || 'Sin Asignar'}</td>
                         <td className="p-3 font-semibold text-indigo-300">
                           <span className="px-2 py-0.5 text-[10px] bg-indigo-950 text-indigo-300 border border-indigo-800 rounded font-bold">
-                            {emp.role}
+                            {normalizeRole(emp.role)}
                           </span>
                         </td>
                         <td className="p-3">
@@ -432,7 +427,7 @@ export const AdminModule: React.FC<AdminModuleProps> = ({
                             <button
                               onClick={() => {
                                 setSelectedEmpForEdit(emp);
-                                setEditUserRole(emp.role || 'TRABAJADOR');
+                                setEditUserRole(normalizeRole(emp.role));
                                 setEditUserActive(emp.active !== false);
                                 setEditUserUsername(emp.username || emp.dni);
                               }}
@@ -444,7 +439,7 @@ export const AdminModule: React.FC<AdminModuleProps> = ({
                             <button
                               onClick={() => {
                                 setSelectedEmpForReset(emp);
-                                setResetPasswordValue('123456');
+                                setResetPasswordValue('');
                                 setShowResetEye(false);
                               }}
                               className="p-1.5 bg-slate-800 hover:bg-slate-700 text-amber-400 rounded transition-colors"
@@ -522,7 +517,7 @@ export const AdminModule: React.FC<AdminModuleProps> = ({
                 }`}
               >
                 <Shield className="w-3.5 h-3.5" />
-                <span>Catálogo de 7 Roles</span>
+                <span>Catálogo de 9 Roles</span>
               </button>
             </div>
           </div>
@@ -548,14 +543,12 @@ export const AdminModule: React.FC<AdminModuleProps> = ({
                     onChange={(e) => setSelectedRoleForMatrix(e.target.value as any)}
                     className="px-3 py-1.5 bg-[#0F1115] text-slate-200 border border-slate-800 rounded text-xs focus:outline-none focus:border-indigo-600 font-semibold"
                   >
-                    <option value="ALL">Todos los 7 Roles (Comparativa)</option>
-                    <option value="ADMIN_GENERAL">1. Administrador General (ADMIN_GENERAL)</option>
-                    <option value="HR_ADMIN">2. Administrador RRHH (HR_ADMIN / JEFE_RRHH)</option>
-                    <option value="DIRECTOR_GENERAL">3. Director General (DIRECTOR_GENERAL)</option>
-                    <option value="JEFE">4. Jefe Inmediato / Supervisor (JEFE)</option>
-                    <option value="CONTROL_ASISTENCIA">5. Control de Asistencia</option>
-                    <option value="VIGILANCIA">6. Vigilancia / Garita</option>
-                    <option value="TRABAJADOR">7. Trabajador Base (TRABAJADOR)</option>
+                    <option value="ALL">Todos los 9 Roles (Comparativa)</option>
+                    {CANONICAL_ROLES.map((r, idx) => (
+                      <option key={r} value={r}>
+                        {idx + 1}. {getRoleLabel(r)} ({r})
+                      </option>
+                    ))}
                   </select>
                 </div>
               </div>
@@ -588,101 +581,101 @@ export const AdminModule: React.FC<AdminModuleProps> = ({
                       {
                         module: '2. Organización (Dependencias, Direcciones, Áreas, Cargos)',
                         scope: 'Toda la Entidad DRAC',
-                        read: ['ADMIN_GENERAL', 'HR_ADMIN', 'JEFE_RRHH'],
-                        create: ['ADMIN_GENERAL', 'HR_ADMIN'],
-                        edit: ['ADMIN_GENERAL', 'HR_ADMIN'],
-                        approve: ['ADMIN_GENERAL'],
-                        delete: ['ADMIN_GENERAL'],
+                        read: ['SUPER_ADMIN', 'ADMINISTRADOR_SISTEMA', 'JEFE_RRHH', 'RRHH'],
+                        create: ['SUPER_ADMIN', 'ADMINISTRADOR_SISTEMA', 'JEFE_RRHH', 'RRHH'],
+                        edit: ['SUPER_ADMIN', 'ADMINISTRADOR_SISTEMA', 'JEFE_RRHH', 'RRHH'],
+                        approve: ['SUPER_ADMIN', 'ADMINISTRADOR_SISTEMA'],
+                        delete: ['SUPER_ADMIN'],
                       },
                       {
                         module: '3. Personal & Legajos (Directorio, Ficha, Asignaciones)',
                         scope: 'Institucional / Por Área para Jefes',
-                        read: ['ADMIN_GENERAL', 'HR_ADMIN', 'JEFE_RRHH', 'CONTROL_ASISTENCIA'],
-                        create: ['ADMIN_GENERAL', 'HR_ADMIN', 'JEFE_RRHH'],
-                        edit: ['ADMIN_GENERAL', 'HR_ADMIN', 'JEFE_RRHH'],
-                        approve: ['ADMIN_GENERAL', 'JEFE_RRHH'],
-                        delete: ['ADMIN_GENERAL'],
+                        read: ['SUPER_ADMIN', 'ADMINISTRADOR_SISTEMA', 'JEFE_RRHH', 'RRHH', 'CONTROL_ASISTENCIA'],
+                        create: ['SUPER_ADMIN', 'ADMINISTRADOR_SISTEMA', 'JEFE_RRHH', 'RRHH'],
+                        edit: ['SUPER_ADMIN', 'ADMINISTRADOR_SISTEMA', 'JEFE_RRHH', 'RRHH'],
+                        approve: ['SUPER_ADMIN', 'JEFE_RRHH'],
+                        delete: ['SUPER_ADMIN'],
                       },
                       {
                         module: '4. Encargaturas Temporales (Delegación de Facultades)',
                         scope: 'Jefaturas y Direcciones Subrogadas',
-                        read: ['ADMIN_GENERAL', 'HR_ADMIN', 'JEFE_RRHH', 'DIRECTOR_GENERAL'],
-                        create: ['ADMIN_GENERAL', 'HR_ADMIN', 'JEFE_RRHH'],
-                        edit: ['ADMIN_GENERAL', 'HR_ADMIN', 'JEFE_RRHH'],
-                        approve: ['ADMIN_GENERAL', 'JEFE_RRHH', 'DIRECTOR_GENERAL'],
-                        delete: ['ADMIN_GENERAL'],
+                        read: ['SUPER_ADMIN', 'ADMINISTRADOR_SISTEMA', 'JEFE_RRHH', 'RRHH', 'DIRECTOR_DEPENDENCIA'],
+                        create: ['SUPER_ADMIN', 'ADMINISTRADOR_SISTEMA', 'JEFE_RRHH', 'RRHH'],
+                        edit: ['SUPER_ADMIN', 'ADMINISTRADOR_SISTEMA', 'JEFE_RRHH', 'RRHH'],
+                        approve: ['SUPER_ADMIN', 'JEFE_RRHH', 'DIRECTOR_DEPENDENCIA'],
+                        delete: ['SUPER_ADMIN'],
                       },
                       {
                         module: '5. Horarios & Turnos Laborales',
                         scope: 'Toda la Entidad DRAC',
-                        read: ['ADMIN_GENERAL', 'HR_ADMIN', 'JEFE_RRHH', 'CONTROL_ASISTENCIA'],
-                        create: ['ADMIN_GENERAL', 'HR_ADMIN', 'JEFE_RRHH'],
-                        edit: ['ADMIN_GENERAL', 'HR_ADMIN', 'JEFE_RRHH'],
-                        approve: ['ADMIN_GENERAL', 'JEFE_RRHH'],
-                        delete: ['ADMIN_GENERAL'],
+                        read: ['SUPER_ADMIN', 'ADMINISTRADOR_SISTEMA', 'JEFE_RRHH', 'RRHH', 'CONTROL_ASISTENCIA'],
+                        create: ['SUPER_ADMIN', 'ADMINISTRADOR_SISTEMA', 'JEFE_RRHH', 'RRHH', 'CONTROL_ASISTENCIA'],
+                        edit: ['SUPER_ADMIN', 'ADMINISTRADOR_SISTEMA', 'JEFE_RRHH', 'RRHH', 'CONTROL_ASISTENCIA'],
+                        approve: ['SUPER_ADMIN', 'JEFE_RRHH'],
+                        delete: ['SUPER_ADMIN'],
                       },
                       {
                         module: '6. Asistencia & Marcaciones Biométricas',
                         scope: 'Propia (Trabajador) / Equipo (Jefe) / Global (RRHH)',
                         read: ['ALL'],
-                        create: ['ADMIN_GENERAL', 'HR_ADMIN', 'CONTROL_ASISTENCIA'],
-                        edit: ['ADMIN_GENERAL', 'HR_ADMIN', 'CONTROL_ASISTENCIA'],
-                        approve: ['ADMIN_GENERAL', 'JEFE_RRHH', 'CONTROL_ASISTENCIA'],
-                        delete: ['ADMIN_GENERAL'],
+                        create: ['SUPER_ADMIN', 'ADMINISTRADOR_SISTEMA', 'JEFE_RRHH', 'RRHH', 'CONTROL_ASISTENCIA'],
+                        edit: ['SUPER_ADMIN', 'ADMINISTRADOR_SISTEMA', 'JEFE_RRHH', 'RRHH', 'CONTROL_ASISTENCIA'],
+                        approve: ['SUPER_ADMIN', 'JEFE_RRHH', 'CONTROL_ASISTENCIA'],
+                        delete: ['SUPER_ADMIN'],
                       },
                       {
-                        module: '7. Biométricos ZKTeco & Sincronización PUSH',
+                        module: '7. Biométricos ZKTeco & Colectores Locales',
                         scope: 'Sede Central & Agencias Agrarias',
-                        read: ['ADMIN_GENERAL', 'HR_ADMIN', 'CONTROL_ASISTENCIA'],
-                        create: ['ADMIN_GENERAL', 'HR_ADMIN'],
-                        edit: ['ADMIN_GENERAL', 'HR_ADMIN'],
-                        approve: ['ADMIN_GENERAL'],
-                        delete: ['ADMIN_GENERAL'],
+                        read: ['SUPER_ADMIN', 'ADMINISTRADOR_SISTEMA', 'JEFE_RRHH', 'RRHH', 'CONTROL_ASISTENCIA'],
+                        create: ['SUPER_ADMIN', 'ADMINISTRADOR_SISTEMA', 'CONTROL_ASISTENCIA'],
+                        edit: ['SUPER_ADMIN', 'ADMINISTRADOR_SISTEMA', 'CONTROL_ASISTENCIA'],
+                        approve: ['SUPER_ADMIN', 'ADMINISTRADOR_SISTEMA'],
+                        delete: ['SUPER_ADMIN'],
                       },
                       {
                         module: '8. Papeletas de Salida & Comisiones',
                         scope: 'Autoservicio (Trabajador) / VoBo 1° (Jefe) / VoBo 2° (RRHH)',
                         read: ['ALL'],
                         create: ['ALL'],
-                        edit: ['ADMIN_GENERAL', 'HR_ADMIN', 'JEFE_RRHH'],
-                        approve: ['JEFE', 'DIRECTOR_GENERAL', 'JEFE_RRHH', 'ADMIN_GENERAL', 'HR_ADMIN'],
-                        delete: ['ADMIN_GENERAL'],
+                        edit: ['SUPER_ADMIN', 'ADMINISTRADOR_SISTEMA', 'JEFE_RRHH', 'RRHH'],
+                        approve: ['JEFE_AREA', 'DIRECTOR_DEPENDENCIA', 'JEFE_RRHH', 'RRHH', 'SUPER_ADMIN'],
+                        delete: ['SUPER_ADMIN'],
                       },
                       {
                         module: '9. Descanso Vacacional & Saldos',
                         scope: 'Autoservicio (Trabajador) / VoBo (Jefe) / Autorización (RRHH)',
                         read: ['ALL'],
                         create: ['ALL'],
-                        edit: ['ADMIN_GENERAL', 'HR_ADMIN', 'JEFE_RRHH'],
-                        approve: ['JEFE', 'DIRECTOR_GENERAL', 'JEFE_RRHH', 'ADMIN_GENERAL', 'HR_ADMIN'],
-                        delete: ['ADMIN_GENERAL'],
+                        edit: ['SUPER_ADMIN', 'ADMINISTRADOR_SISTEMA', 'JEFE_RRHH', 'RRHH'],
+                        approve: ['JEFE_AREA', 'DIRECTOR_DEPENDENCIA', 'JEFE_RRHH', 'RRHH', 'SUPER_ADMIN'],
+                        delete: ['SUPER_ADMIN'],
                       },
                       {
                         module: '10. Vigilancia & Garita Principal',
                         scope: 'Control de Puerta Garita DRAC',
-                        read: ['ADMIN_GENERAL', 'HR_ADMIN', 'VIGILANCIA', 'JEFE_RRHH'],
-                        create: ['ADMIN_GENERAL', 'HR_ADMIN', 'VIGILANCIA'],
-                        edit: ['ADMIN_GENERAL', 'HR_ADMIN', 'VIGILANCIA'],
-                        approve: ['ADMIN_GENERAL'],
-                        delete: ['ADMIN_GENERAL'],
+                        read: ['SUPER_ADMIN', 'ADMINISTRADOR_SISTEMA', 'VIGILANCIA', 'JEFE_RRHH', 'RRHH'],
+                        create: ['SUPER_ADMIN', 'VIGILANCIA'],
+                        edit: ['SUPER_ADMIN', 'VIGILANCIA'],
+                        approve: ['SUPER_ADMIN'],
+                        delete: ['SUPER_ADMIN'],
                       },
                       {
                         module: '11. Reportes Institucionales & Auditoría',
                         scope: 'Área Propia (Jefe) / Institucional (RRHH & Director)',
-                        read: ['ADMIN_GENERAL', 'HR_ADMIN', 'JEFE_RRHH', 'DIRECTOR_GENERAL', 'CONTROL_ASISTENCIA', 'JEFE'],
-                        create: ['ADMIN_GENERAL', 'HR_ADMIN', 'JEFE_RRHH'],
-                        edit: ['ADMIN_GENERAL'],
-                        approve: ['ADMIN_GENERAL', 'DIRECTOR_GENERAL'],
-                        delete: ['ADMIN_GENERAL'],
+                        read: ['SUPER_ADMIN', 'ADMINISTRADOR_SISTEMA', 'JEFE_RRHH', 'RRHH', 'DIRECTOR_DEPENDENCIA', 'CONTROL_ASISTENCIA', 'JEFE_AREA'],
+                        create: ['SUPER_ADMIN', 'ADMINISTRADOR_SISTEMA', 'JEFE_RRHH', 'RRHH'],
+                        edit: ['SUPER_ADMIN'],
+                        approve: ['SUPER_ADMIN', 'DIRECTOR_DEPENDENCIA'],
+                        delete: ['SUPER_ADMIN'],
                       },
                       {
                         module: '12. Administración de Usuarios, Roles & Seguridad',
                         scope: 'Gobernanza Total del Sistema',
-                        read: ['ADMIN_GENERAL', 'HR_ADMIN'],
-                        create: ['ADMIN_GENERAL', 'HR_ADMIN'],
-                        edit: ['ADMIN_GENERAL', 'HR_ADMIN'],
-                        approve: ['ADMIN_GENERAL'],
-                        delete: ['ADMIN_GENERAL'],
+                        read: ['SUPER_ADMIN', 'ADMINISTRADOR_SISTEMA'],
+                        create: ['SUPER_ADMIN', 'ADMINISTRADOR_SISTEMA'],
+                        edit: ['SUPER_ADMIN', 'ADMINISTRADOR_SISTEMA'],
+                        approve: ['SUPER_ADMIN'],
+                        delete: ['SUPER_ADMIN'],
                       },
                     ].map((row, idx) => {
                       const checkAllowed = (list: string[]) => {
@@ -798,13 +791,11 @@ export const AdminModule: React.FC<AdminModuleProps> = ({
                     className="px-3 py-1.5 bg-[#0F1115] text-slate-200 border border-slate-800 rounded text-xs focus:outline-none"
                   >
                     <option value="ALL">Todos los Roles</option>
-                    <option value="ADMIN_GENERAL">ADMIN_GENERAL</option>
-                    <option value="HR_ADMIN">HR_ADMIN / JEFE_RRHH</option>
-                    <option value="DIRECTOR_GENERAL">DIRECTOR_GENERAL</option>
-                    <option value="JEFE">JEFE / SUPERVISOR</option>
-                    <option value="CONTROL_ASISTENCIA">CONTROL_ASISTENCIA</option>
-                    <option value="VIGILANCIA">VIGILANCIA</option>
-                    <option value="TRABAJADOR">TRABAJADOR</option>
+                    {CANONICAL_ROLES.map((r) => (
+                      <option key={r} value={r}>
+                        {r}
+                      </option>
+                    ))}
                   </select>
                 </div>
               </div>
@@ -820,7 +811,7 @@ export const AdminModule: React.FC<AdminModuleProps> = ({
                     const matchArea = (emp.area_name || '').toLowerCase().includes(term);
                     if (!matchDni && !matchName && !matchCargo && !matchArea) return false;
                   }
-                  if (roleAssignFilter !== 'ALL' && emp.role !== roleAssignFilter) return false;
+                  if (roleAssignFilter !== 'ALL' && normalizeRole(emp.role) !== roleAssignFilter) return false;
                   return true;
                 });
 
@@ -948,132 +939,36 @@ export const AdminModule: React.FC<AdminModuleProps> = ({
             </div>
           )}
 
-          {/* VIEW 3: 7 ROLE DEFINITIONS */}
+          {/* VIEW 3: 9 CANONICAL ROLE DEFINITIONS */}
           {rolesViewTab === 'DEFINITIONS' && (
             <div className="bg-[#090A0D] border border-slate-800 rounded-xl p-5 space-y-5">
               <div className="border-b border-slate-800 pb-3">
                 <h2 className="font-bold text-sm text-white flex items-center gap-2">
                   <Lock className="w-4 h-4 text-amber-400" />
-                  <span>Matriz General de Roles y Ámbitos Organizacionales (DRAC)</span>
+                  <span>Matriz General de Roles Canónicos (DRAC)</span>
                 </h2>
                 <p className="text-xs text-slate-400 mt-0.5">
                   Políticas institucionales de mínimo privilegio y delimitación de alcance para la Dirección Regional de Agricultura Cajamarca.
                 </p>
               </div>
 
-              {/* Cards for 7 roles */}
               <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
-                <div className="bg-slate-900/40 border border-slate-800 rounded-xl p-4 space-y-2.5">
-                  <div className="flex items-center justify-between">
-                    <span className="px-2.5 py-1 text-[11px] bg-indigo-600 text-white font-bold rounded-lg">
-                      1. Administrador General
-                    </span>
-                    <span className="text-[10px] text-indigo-400 font-mono font-bold">ADMIN_GENERAL</span>
-                  </div>
-                  <div className="text-[11px] text-slate-300 space-y-1">
-                    <div><strong className="text-white">Ámbito:</strong> Toda la Entidad</div>
-                    <div><strong className="text-white">Alcance:</strong> Módulos, usuarios, roles, parámetros, biométricos ZKTeco y auditoría.</div>
-                    <div className="text-amber-400 font-semibold text-[10px] pt-1 border-t border-slate-800/80">
-                      ⚠️ Restricción: No modifica marcaciones biométricas crudas ni registros históricos cerrados sin auditoría.
+                {CANONICAL_ROLES.map((roleCode, index) => {
+                  const meta = CANONICAL_ROLE_META[roleCode];
+                  return (
+                    <div key={roleCode} className="bg-slate-900/40 border border-slate-800 rounded-xl p-4 space-y-2.5">
+                      <div className="flex items-center justify-between gap-2">
+                        <span className={`px-2.5 py-1 text-[11px] text-white font-bold rounded-lg ${meta.bgClass}`}>
+                          {index + 1}. {meta.label}
+                        </span>
+                        <span className="text-[10px] text-slate-300 font-mono font-bold truncate">
+                          {meta.code}
+                        </span>
+                      </div>
+                      <p className="text-[11px] text-slate-300 leading-relaxed">{meta.description}</p>
                     </div>
-                  </div>
-                </div>
-
-                <div className="bg-slate-900/40 border border-slate-800 rounded-xl p-4 space-y-2.5">
-                  <div className="flex items-center justify-between">
-                    <span className="px-2.5 py-1 text-[11px] bg-slate-700 text-white font-bold rounded-lg">
-                      2. Trabajador Base
-                    </span>
-                    <span className="text-[10px] text-slate-400 font-mono font-bold">TRABAJADOR</span>
-                  </div>
-                  <div className="text-[11px] text-slate-300 space-y-1">
-                    <div><strong className="text-white">Ámbito:</strong> Información Personal</div>
-                    <div><strong className="text-white">Alcance:</strong> Consulta asistencia propia, solicita papeletas de salida y consulta saldo vacacional.</div>
-                    <div className="text-emerald-400 font-semibold text-[10px] pt-1 border-t border-slate-800/80">
-                      ✓ Acceso autoservicio con firma digital.
-                    </div>
-                  </div>
-                </div>
-
-                <div className="bg-slate-900/40 border border-slate-800 rounded-xl p-4 space-y-2.5">
-                  <div className="flex items-center justify-between">
-                    <span className="px-2.5 py-1 text-[11px] bg-amber-600 text-white font-bold rounded-lg">
-                      3. Jefe / Responsable
-                    </span>
-                    <span className="text-[10px] text-amber-400 font-mono font-bold">JEFE</span>
-                  </div>
-                  <div className="text-[11px] text-slate-300 space-y-1">
-                    <div><strong className="text-white">Ámbito:</strong> Su Dirección / Área</div>
-                    <div><strong className="text-white">Alcance:</strong> VoBo 1º nivel de papeletas del personal de su unidad y consulta asistencia de equipo.</div>
-                    <div className="text-amber-400 font-semibold text-[10px] pt-1 border-t border-slate-800/80">
-                      🚫 Restricción: No aprueba papeletas de personal de otras Direcciones.
-                    </div>
-                  </div>
-                </div>
-
-                <div className="bg-slate-900/40 border border-slate-800 rounded-xl p-4 space-y-2.5">
-                  <div className="flex items-center justify-between">
-                    <span className="px-2.5 py-1 text-[11px] bg-blue-600 text-white font-bold rounded-lg">
-                      4. Jefe de Recursos Humanos
-                    </span>
-                    <span className="text-[10px] text-blue-400 font-mono font-bold">JEFE_RRHH</span>
-                  </div>
-                  <div className="text-[11px] text-slate-300 space-y-1">
-                    <div><strong className="text-white">Ámbito:</strong> Toda la Entidad</div>
-                    <div><strong className="text-white">Alcance:</strong> VoBo 2º nivel de papeletas, gestión global de personal, legajos y aprobaciones.</div>
-                    <div className="text-blue-400 font-semibold text-[10px] pt-1 border-t border-slate-800/80">
-                      ✓ Autorización institucional final.
-                    </div>
-                  </div>
-                </div>
-
-                <div className="bg-slate-900/40 border border-slate-800 rounded-xl p-4 space-y-2.5">
-                  <div className="flex items-center justify-between">
-                    <span className="px-2.5 py-1 text-[11px] bg-emerald-600 text-white font-bold rounded-lg">
-                      5. Vigilancia / Garita
-                    </span>
-                    <span className="text-[10px] text-emerald-400 font-mono font-bold">VIGILANCIA</span>
-                  </div>
-                  <div className="text-[11px] text-slate-300 space-y-1">
-                    <div><strong className="text-white">Ámbito:</strong> Garita Principal DRAC</div>
-                    <div><strong className="text-white">Alcance:</strong> Registro de horas reales de salida y retorno de papeletas autorizadas del día.</div>
-                    <div className="text-emerald-400 font-semibold text-[10px] pt-1 border-t border-slate-800/80">
-                      ✓ Soporta "Salida sin retorno" para comisiones finales.
-                    </div>
-                  </div>
-                </div>
-
-                <div className="bg-slate-900/40 border border-slate-800 rounded-xl p-4 space-y-2.5">
-                  <div className="flex items-center justify-between">
-                    <span className="px-2.5 py-1 text-[11px] bg-purple-600 text-white font-bold rounded-lg">
-                      6. Director General
-                    </span>
-                    <span className="text-[10px] text-purple-400 font-mono font-bold">DIRECTOR_GENERAL</span>
-                  </div>
-                  <div className="text-[11px] text-slate-300 space-y-1">
-                    <div><strong className="text-white">Ámbito:</strong> Toda la Entidad / Directivos</div>
-                    <div><strong className="text-white">Alcance:</strong> VoBo 1º nivel a papeletas de Directores Regionales y Jefes de Órganos.</div>
-                    <div className="text-purple-400 font-semibold text-[10px] pt-1 border-t border-slate-800/80">
-                      ✓ Nivel de aprobación superior jerárquico.
-                    </div>
-                  </div>
-                </div>
-
-                <div className="bg-slate-900/40 border border-slate-800 rounded-xl p-4 space-y-2.5">
-                  <div className="flex items-center justify-between">
-                    <span className="px-2.5 py-1 text-[11px] bg-cyan-600 text-white font-bold rounded-lg">
-                      7. Control de Asistencia
-                    </span>
-                    <span className="text-[10px] text-cyan-400 font-mono font-bold">CONTROL_ASISTENCIA</span>
-                  </div>
-                  <div className="text-[11px] text-slate-300 space-y-1">
-                    <div><strong className="text-white">Ámbito:</strong> Toda la Entidad</div>
-                    <div><strong className="text-white">Alcance:</strong> Monitoreo de tardanzas, faltas, horas trabajadas y asignación de vacaciones.</div>
-                    <div className="text-cyan-400 font-semibold text-[10px] pt-1 border-t border-slate-800/80">
-                      ✓ Control operativo y regularizaciones.
-                    </div>
-                  </div>
-                </div>
+                  );
+                })}
               </div>
             </div>
           )}
@@ -1119,13 +1014,11 @@ export const AdminModule: React.FC<AdminModuleProps> = ({
                       onChange={(e) => setSelectedAssignedRole(e.target.value)}
                       className="w-full px-3 py-2 bg-[#0F1115] text-slate-200 border border-slate-800 rounded text-xs focus:outline-none focus:border-indigo-600 font-semibold"
                     >
-                      <option value="TRABAJADOR">TRABAJADOR (Servidor Base)</option>
-                      <option value="JEFE">JEFE (Responsable / Jefe de Área)</option>
-                      <option value="HR_ADMIN">HR_ADMIN (Jefe de Recursos Humanos)</option>
-                      <option value="DIRECTOR_GENERAL">DIRECTOR_GENERAL (Director Regional)</option>
-                      <option value="CONTROL_ASISTENCIA">CONTROL_ASISTENCIA (Operador de Asistencia)</option>
-                      <option value="VIGILANCIA">VIGILANCIA (Garita Principal)</option>
-                      <option value="ADMIN_GENERAL">ADMIN_GENERAL (Administrador del Sistema)</option>
+                      {CANONICAL_ROLES.map((r) => (
+                        <option key={r} value={r}>
+                          {r} ({getRoleLabel(r)})
+                        </option>
+                      ))}
                     </select>
                   </div>
 
@@ -1381,7 +1274,7 @@ export const AdminModule: React.FC<AdminModuleProps> = ({
                       setResetPasswordValue(e.target.value);
                       if (resetPasswordError) setResetPasswordError(null);
                     }}
-                    placeholder="Ej: 123456"
+                    placeholder="Ingrese nueva contraseña temporal"
                     className="w-full bg-[#060709] border border-slate-800 rounded-lg pl-3 pr-10 py-2.5 text-xs text-white font-mono focus:border-indigo-500 focus:outline-none"
                   />
                   <button
@@ -1507,13 +1400,11 @@ export const AdminModule: React.FC<AdminModuleProps> = ({
                   onChange={(e) => setEditUserRole(e.target.value)}
                   className="w-full bg-[#060709] border border-slate-800 rounded-lg p-2.5 text-xs text-white focus:border-indigo-500 focus:outline-none"
                 >
-                  <option value="ADMIN_GENERAL">ADMIN_GENERAL - Administrador General del Sistema</option>
-                  <option value="JEFE_RRHH">JEFE_RRHH - Jefe de Recursos Humanos</option>
-                  <option value="DIRECTOR_GENERAL">DIRECTOR_GENERAL - Director General Regional DRAC</option>
-                  <option value="JEFE">JEFE - Jefe de Dirección / Unidad (Aprobador)</option>
-                  <option value="CONTROL_ASISTENCIA">CONTROL_ASISTENCIA - Especialista de Asistencia</option>
-                  <option value="VIGILANCIA">VIGILANCIA - Seguridad y Garita</option>
-                  <option value="TRABAJADOR">TRABAJADOR - Servidor Público Base</option>
+                  {CANONICAL_ROLES.map((r) => (
+                    <option key={r} value={r}>
+                      {r} - {getRoleLabel(r)}
+                    </option>
+                  ))}
                 </select>
               </div>
 

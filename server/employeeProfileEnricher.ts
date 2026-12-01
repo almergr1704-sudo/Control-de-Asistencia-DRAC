@@ -1,5 +1,6 @@
 import { normalizePersonName, normalizeInstitutionalName } from '../src/utils/nameUtils';
 import { resolveEmployeeForDevicePin } from '../src/utils/deviceUserSync';
+import { hasAnyCanonicalRole, MANAGEMENT_ROLES } from './roles';
 import type { BiometricDeviceUser } from '../src/types';
 
 export interface ClosedPeriodEntry {
@@ -194,15 +195,10 @@ export function buildConsolidatedEmployeeProfile(options: {
   );
   const absencesCount = workerAttendance.filter((a) => a.status === 'ABSENT').length;
 
-  const isPrivileged = [
-    'ADMIN_GENERAL',
-    'HR_ADMIN',
-    'JEFE_RRHH',
-    'CONTROL_ASISTENCIA',
-    'DIRECTOR_GENERAL',
-    'SUPERVISOR',
-    'JEFE',
-  ].includes(String(options.viewerRole || 'ADMIN_GENERAL'));
+  const isPrivileged = hasAnyCanonicalRole(
+    [String(options.viewerRole || 'TRABAJADOR')],
+    MANAGEMENT_ROLES
+  );
 
   return {
     personal: {

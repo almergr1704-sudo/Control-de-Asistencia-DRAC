@@ -16,7 +16,7 @@ export const API_ENDPOINTS_SPEC: ApiEndpointDoc[] = [
     path: '/api/v1/attendance',
     summary: 'Consulta Paginada de Asistencia y Tardanzas',
     description: 'Obtiene el reporte procesado de asistencia calculando tolerancia, tardanzas por turno (jornada de 1 o 2 turnos), horas extra y validación de vacaciones/papeletas. Aplica filtrado automático por rol RBAC.',
-    rbacScope: 'EMPLOYEE: solo sus registros | SUPERVISOR: su equipo | HR_ADMIN: global',
+    rbacScope: 'TRABAJADOR: solo sus registros | JEFE_AREA: su equipo | RRHH / JEFE_RRHH: global',
     category: 'Asistencia',
     parameters: [
       { name: 'page', type: 'integer', required: false, description: 'Número de página (default: 1)' },
@@ -61,7 +61,7 @@ export const API_ENDPOINTS_SPEC: ApiEndpointDoc[] = [
     path: '/api/v1/papeletas',
     summary: 'Consulta Paginada e Histórico de Papeletas de Salida',
     description: 'Recupera solicitudes de papeletas de salida con estado del workflow, trazabilidad de horas estimadas vs reales de garita y motivo.',
-    rbacScope: 'EMPLOYEE: sus papeletas | SUPERVISOR: pendientes de VoBo | HR_ADMIN: histórico global | SECURITY_GUARD: aprobadas del día',
+    rbacScope: 'TRABAJADOR: sus papeletas | JEFE_AREA: pendientes de VoBo | RRHH / JEFE_RRHH: histórico global | VIGILANCIA: aprobadas del día',
     category: 'Papeletas',
     parameters: [
       { name: 'status', type: 'string (ENUM)', required: false, description: 'PENDING_BOSS | PENDING_HR | APPROVED | IN_OUTING | COMPLETED | REJECTED' },
@@ -95,7 +95,7 @@ export const API_ENDPOINTS_SPEC: ApiEndpointDoc[] = [
     path: '/api/v1/papeletas',
     summary: 'Registrar Nueva Solicitud de Papeleta de Salida',
     description: 'Permite a un Empleado crear una solicitud de permiso dentro de la jornada laboral. Genera estado PENDING_BOSS y registro de auditoría inmutable.',
-    rbacScope: 'EMPLOYEE, SUPERVISOR, HR_ADMIN (Para sí mismo)',
+    rbacScope: 'TRABAJADOR, JEFE_AREA, RRHH (Para sí mismo)',
     category: 'Papeletas',
     requestBody: {
       motivo: "SALUD_MEDICA",
@@ -120,7 +120,7 @@ export const API_ENDPOINTS_SPEC: ApiEndpointDoc[] = [
     path: '/api/v1/papeletas/{id}/workflow',
     summary: 'Transición de Estado de Papeleta (VoBo Jefe, Aprobación RRHH, Rechazo, Garita)',
     description: 'Aplica una acción en la máquina de estados de la papeleta. Valida rol y guarda la traza en auditoria_papeletas.',
-    rbacScope: 'SUPERVISOR (VoBo) | HR_ADMIN (Aprobación Final) | SECURITY_GUARD (Garita: Salida/Retorno)',
+    rbacScope: 'JEFE_AREA / DIRECTOR_DEPENDENCIA (VoBo) | JEFE_RRHH / RRHH (Aprobación Final) | VIGILANCIA (Garita: Salida/Retorno)',
     category: 'Papeletas',
     requestBody: {
       action: "APPROVE_BOSS | APPROVE_HR | REJECT | MARK_OUTING_REAL | MARK_COMPLETED_REAL",
@@ -163,7 +163,7 @@ export const API_ENDPOINTS_SPEC: ApiEndpointDoc[] = [
     path: '/api/v1/vacations',
     summary: 'Asignar Período de Vacaciones (Total o Parcial)',
     description: 'Registra vacaciones totales o parciales. Invalida alertas de falta/tardanza durante el rango seleccionado.',
-    rbacScope: 'HR_ADMIN',
+    rbacScope: 'JEFE_RRHH / RRHH',
     category: 'Vacaciones',
     requestBody: {
       employee_id: "emp-std-2",

@@ -1,12 +1,12 @@
 /**
- * Complete PostgreSQL / Supabase DDL Script for DRAC Cajamarca
- * ÚNICA FUENTE DE VERDAD CENTRALIZADA PARA CLIENTES WEB (VERCEL) Y ESCRITORIO (DESKTOP)
+ * Esquema DDL PostgreSQL 16/17 (Windows Server / OCI) para DRAC Cajamarca
+ * ÚNICA FUENTE DE VERDAD CENTRALIZADA PARA CLIENTES WEB Y ESCRITORIO
  */
 
 export const POSTGRES_DDL_SQL = `-- =============================================================================
--- BASE DE DATOS CENTRAL POSTGRESQL / SUPABASE - DRAC CAJAMARCA
+-- BASE DE DATOS CENTRAL POSTGRESQL 16/17 - DRAC CAJAMARCA (OCI WINDOWS SERVER)
 -- Sistema de Control de Asistencia, Papeletas, Vacaciones y Marcadores ZKTeco
--- Única Fuente de Verdad para Clientes Web (Vercel) y Escritorio (Desktop)
+-- Única Fuente de Verdad para Clientes Web y Escritorio vía API Express
 -- =============================================================================
 
 -- 1. Extensiones requeridas
@@ -24,13 +24,15 @@ END $$;
 
 DO $$ BEGIN
     CREATE TYPE rol_usuario_enum AS ENUM (
-        'ADMIN_GENERAL',
+        'SUPER_ADMIN',
+        'ADMINISTRADOR_SISTEMA',
         'JEFE_RRHH',
-        'DIRECTOR_GENERAL',
+        'RRHH',
+        'DIRECTOR_DEPENDENCIA',
+        'JEFE_AREA',
         'CONTROL_ASISTENCIA',
-        'JEFE_INMEDIATO',
-        'TRABAJADOR',
-        'SEGURIDAD_GARITA'
+        'VIGILANCIA',
+        'TRABAJADOR'
     );
 EXCEPTION
     WHEN duplicate_object THEN null;
@@ -205,26 +207,32 @@ END;
 $$ LANGUAGE plpgsql;
 
 -- =============================================================================
--- 6. USUARIOS Y AUTENTICACIÓN (Integrado con Supabase Auth)
+-- 6. USUARIOS Y AUTENTICACIÓN (scrypt + JWT + Refresh Sessions en PostgreSQL)
 -- =============================================================================
 
 CREATE TABLE IF NOT EXISTS usuarios (
     id UUID PRIMARY KEY DEFAULT uuid_generate_v4(),
-    supabase_uid UUID UNIQUE, -- Vinculado a auth.users de Supabase
     username VARCHAR(100) UNIQUE NOT NULL,
     trabajador_id VARCHAR(50) UNIQUE REFERENCES trabajadores(id) ON DELETE CASCADE,
     email VARCHAR(150) UNIQUE NOT NULL,
-    roles rol_usuario_enum[] NOT NULL DEFAULT ARRAY['TRABAJADOR']::rol_usuario_enum[],
-    requiere_cambio_password BOOLEAN NOT NULL DEFAULT TRUE,
+    roles TEXT[] NOT NULL DEFAULT ARRAY['TRABAJADOR']::TEXT[],
+    primary_role VARCHAR(40) NOT NULL DEFAULT 'TRABAJADOR',
+    password_algo VARCHAR(20) DEFAULT 'scrypt',
     password_hash TEXT,
+    password_salt TEXT,
+    requiere_cambio_password BOOLEAN NOT NULL DEFAULT TRUE,
+    failed_attempts INT NOT NULL DEFAULT 0,
+    locked_until TIMESTAMP WITH TIME ZONE,
+    token_version INT NOT NULL DEFAULT 1,
     activo BOOLEAN NOT NULL DEFAULT TRUE,
     ultimo_acceso TIMESTAMP WITH TIME ZONE,
+    last_password_change TIMESTAMP WITH TIME ZONE,
     created_at TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP,
     updated_at TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP
 );
 
 CREATE INDEX IF NOT EXISTS idx_usuarios_username ON usuarios(username);
-CREATE INDEX IF NOT EXISTS idx_usuarios_supabase_uid ON usuarios(supabase_uid);
+CREATE INDEX IF NOT EXISTS idx_usuarios_primary_role ON usuarios(primary_role);
 
 -- =============================================================================
 -- 7. HORARIOS Y TURNOS (Máximo 2 Turnos Diarios)
@@ -450,37 +458,24 @@ CREATE INDEX IF NOT EXISTS idx_auditoria_app_origin ON auditoria(app_origin);
 CREATE INDEX IF NOT EXISTS idx_auditoria_modulo ON auditoria(modulo);
 
 -- =============================================================================
--- 14. POLÍTICAS DE SEGURIDAD ROW LEVEL SECURITY (RLS) EN SUPABASE
+-- 14. SEGURIDAD DE SESIONES, COLECTORES BIOMÉTRICOS Y NOTIFICACIONES EN TIEMPO REAL
 -- =============================================================================
 
-ALTER TABLE trabajadores ENABLE ROW LEVEL SECURITY;
-ALTER TABLE papeletas ENABLE ROW LEVEL SECURITY;
-ALTER TABLE vacaciones ENABLE ROW LEVEL SECURITY;
-ALTER TABLE encargaturas ENABLE ROW LEVEL SECURITY;
-ALTER TABLE asistencias ENABLE ROW LEVEL SECURITY;
-ALTER TABLE auditoria ENABLE ROW LEVEL SECURITY;
-
--- Política para que cualquier cliente autenticado o rol autorizado pueda consultar y operar
-CREATE POLICY "Permitir lectura general a usuarios autenticados DRAC" 
-ON trabajadores FOR SELECT TO authenticated, anon USING (true);
-
-CREATE POLICY "Permitir gestión de trabajadores a administradores y RRHH"
-ON trabajadores FOR ALL TO authenticated, anon USING (true);
-
-CREATE POLICY "Permitir gestión de papeletas DRAC"
-ON papeletas FOR ALL TO authenticated, anon USING (true);
-
-CREATE POLICY "Permitir gestión de vacaciones DRAC"
-ON vacaciones FOR ALL TO authenticated, anon USING (true);
-
-CREATE POLICY "Permitir gestión de encargaturas DRAC"
-ON encargaturas FOR ALL TO authenticated, anon USING (true);
-
-CREATE POLICY "Permitir inserción de logs de auditoría"
-ON auditoria FOR INSERT TO authenticated, anon WITH CHECK (true);
-
-CREATE POLICY "Permitir lectura de auditoría a directivos y administradores"
-ON auditoria FOR SELECT TO authenticated, anon USING (true);
+CREATE TABLE IF NOT EXISTS colectores_biometricos (
+    id VARCHAR(80) PRIMARY KEY,
+    nombre VARCHAR(150) NOT NULL,
+    sede_dependencia_id VARCHAR(50),
+    token_hash VARCHAR(128) NOT NULL,
+    token_prefix VARCHAR(30) NOT NULL,
+    activo BOOLEAN NOT NULL DEFAULT TRUE,
+    revoked_at TIMESTAMP WITH TIME ZONE,
+    last_seen_at TIMESTAMP WITH TIME ZONE,
+    last_ip VARCHAR(60),
+    app_version VARCHAR(40),
+    created_by VARCHAR(100),
+    created_at TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP,
+    updated_at TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP
+);
 
 -- =============================================================================
 -- 15. MIGRACIONES INCREMENTALES, OUTBOX Y VERSIONADO OPTIMISTA (NO DESTRUCTIVO)
@@ -637,45 +632,19 @@ DO $$ BEGIN
 EXCEPTION WHEN others THEN NULL;
 END $$;
 
-ALTER TABLE schema_migrations ENABLE ROW LEVEL SECURITY;
-ALTER TABLE sync_outbox_audit ENABLE ROW LEVEL SECURITY;
-ALTER TABLE drac_sync_records ENABLE ROW LEVEL SECURITY;
-ALTER TABLE dispositivos_zkteco ENABLE ROW LEVEL SECURITY;
-ALTER TABLE usuarios_reloj ENABLE ROW LEVEL SECURITY;
-ALTER TABLE vinculaciones_usuario_reloj ENABLE ROW LEVEL SECURITY;
-ALTER TABLE closed_periods ENABLE ROW LEVEL SECURITY;
-
-DO $$ BEGIN
-    CREATE POLICY "Permitir lectura migraciones DRAC" ON schema_migrations FOR SELECT TO authenticated, anon USING (true);
-EXCEPTION WHEN duplicate_object THEN NULL; END $$;
-
-DO $$ BEGIN
-    CREATE POLICY "Permitir gestión outbox DRAC" ON sync_outbox_audit FOR ALL TO authenticated, anon USING (true) WITH CHECK (true);
-EXCEPTION WHEN duplicate_object THEN NULL; END $$;
-
-DO $$ BEGIN
-    CREATE POLICY "Permitir sincronizacion canonica DRAC" ON drac_sync_records FOR ALL TO authenticated, anon USING (true) WITH CHECK (true);
-EXCEPTION WHEN duplicate_object THEN NULL; END $$;
-
-DO $$ BEGIN
-    CREATE POLICY "Permitir gestion dispositivos DRAC" ON dispositivos_zkteco FOR ALL TO authenticated, anon USING (true) WITH CHECK (true);
-EXCEPTION WHEN duplicate_object THEN NULL; END $$;
-
-DO $$ BEGIN
-    CREATE POLICY "Permitir gestion usuarios reloj DRAC" ON usuarios_reloj FOR ALL TO authenticated, anon USING (true) WITH CHECK (true);
-EXCEPTION WHEN duplicate_object THEN NULL; END $$;
-
-DO $$ BEGIN
-    CREATE POLICY "Permitir gestion vinculaciones reloj DRAC" ON vinculaciones_usuario_reloj FOR ALL TO authenticated, anon USING (true) WITH CHECK (true);
-EXCEPTION WHEN duplicate_object THEN NULL; END $$;
-
-DO $$ BEGIN
-    CREATE POLICY "Permitir gestion periodos cerrados DRAC" ON closed_periods FOR ALL TO authenticated, anon USING (true) WITH CHECK (true);
-EXCEPTION WHEN duplicate_object THEN NULL; END $$;
-
-DO $$ BEGIN
-    ALTER PUBLICATION supabase_realtime ADD TABLE drac_sync_records;
-EXCEPTION WHEN others THEN NULL; END $$;
+-- =============================================================================
+-- 16. NOTIFICACIÓN EN TIEMPO REAL VÍA LISTEN/NOTIFY (drac_events)
+-- =============================================================================
+CREATE OR REPLACE FUNCTION notify_drac_event() RETURNS trigger AS $$
+BEGIN
+    PERFORM pg_notify('drac_events', json_build_object(
+        'table', TG_TABLE_NAME,
+        'operation', TG_OP,
+        'id', COALESCE(NEW.id, OLD.id)
+    )::text);
+    RETURN NEW;
+END;
+$$ LANGUAGE plpgsql;
 `;
 
 

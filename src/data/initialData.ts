@@ -17,81 +17,23 @@ import {
   RbacPermission,
   AuditLog,
 } from '../types';
+import { INITIAL_RAW_PUNCHES } from './initialRawPunches';
 
 export const INITIAL_DEPENDENCIAS: Dependencia[] = [];
-
 export const INITIAL_DIRECCIONES_ORGANOS: DireccionOrgano[] = [];
-
 export const INITIAL_AREAS: Area[] = [];
-
 export const INITIAL_CARGOS: Cargo[] = [];
-
 export const INITIAL_RESPONSABLES: ResponsableDesignation[] = [];
-
 export const INITIAL_TURNOS: Turno[] = [];
-
 export const INITIAL_HORARIOS: Horario[] = [];
-
-
-/**
- * ÚNICA CUENTA INICIAL PERMITIDA:
- * Usuario: admin
- * Contraseña inicial temporal: Drac2026
- * Perfil: Administrador General
- * Requiere cambio obligatorio de contraseña en el primer inicio de sesión.
- */
-export const INITIAL_EMPLOYEES: Employee[] = [
-  {
-    id: 'emp-admin',
-    codigo_trabajador: 'DRAC-0001',
-    dni: '10000001',
-    first_name: 'Administrador',
-    last_name: 'General',
-    apellido_paterno: 'General',
-    apellido_materno: '',
-    username: 'admin',
-    email: 'admin@drac.gob.pe',
-    phone: '',
-    dependencia_id: '',
-    dependencia_name: '',
-    direccion_organo_id: '',
-    direccion_organo_name: '',
-    area_id: '',
-    area_name: '',
-    position: 'Administrador General del Sistema',
-    cargo_id: '',
-    regimen_laboral: 'D.L. 276',
-    condicion_laboral: 'NOMBRADO',
-    role: 'ADMIN_GENERAL',
-    assigned_roles: ['ADMIN_GENERAL'],
-    has_system_access: true,
-    account_status: 'ACTIVE',
-    auth_method: 'PASSWORD',
-    primer_ingreso: 'PENDIENTE',
-    password_change_required: true,
-    active: true,
-    hire_date: '2026-01-01',
-    zkteco_pin: '10000001',
-    schedule_id: '',
-    schedule_name: '',
-  },
-];
-
+export const INITIAL_EMPLOYEES: Employee[] = [];
 export const INITIAL_DEVICES: DispositivoZkTeco[] = [];
-
-import { INITIAL_RAW_PUNCHES } from './initialRawPunches';
 export { INITIAL_RAW_PUNCHES };
-
 export const INITIAL_PAPELETAS: PapeletaSalida[] = [];
-
 export const INITIAL_ENCARGATURAS: Encargatura[] = [];
-
 export const INITIAL_PAPELETA_AUDITS: PapeletaAudit[] = [];
-
 export const INITIAL_VACACIONES: Vacacion[] = [];
-
 export const INITIAL_ATTENDANCE: AsistenciaProcesada[] = [];
-
 export const INITIAL_AUDIT_LOGS: AuditLog[] = [];
 
 export const RBAC_PERMISSIONS_MATRIX: RbacPermission[] = [

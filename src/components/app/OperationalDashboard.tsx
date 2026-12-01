@@ -23,6 +23,8 @@ interface OperationalDashboardProps {
   onNavigateTab?: (tab: string) => void;
 }
 
+import { formatLimaTimestamp, getLimaTodayDateString } from '../../utils/limaTime';
+
 export const OperationalDashboard: React.FC<OperationalDashboardProps> = ({
   devices,
   rawPunches,
@@ -31,14 +33,17 @@ export const OperationalDashboard: React.FC<OperationalDashboardProps> = ({
   activeRole,
   onNavigateTab,
 }) => {
-  // Current calendar date
+  // Current calendar date strictly in America/Lima
   const todayStr = useMemo(() => {
-    return new Date().toISOString().substring(0, 10);
+    return getLimaTodayDateString();
   }, []);
 
   // Today's real punches
   const todayPunches = useMemo(() => {
-    return rawPunches.filter((p) => p.fecha === todayStr || p.timestamp?.startsWith(todayStr));
+    return rawPunches.filter((p) => {
+      const limaTs = formatLimaTimestamp(p.timestamp);
+      return p.fecha === todayStr || limaTs.startsWith(todayStr);
+    });
   }, [rawPunches, todayStr]);
 
   // Today's attendance
@@ -73,7 +78,7 @@ export const OperationalDashboard: React.FC<OperationalDashboardProps> = ({
                 DRAC CAJAMARCA — PANEL OPERATIVO
               </span>
               <span className="text-xs text-slate-400 font-mono">
-                {new Date().toLocaleDateString('es-PE', { weekday: 'long', year: 'numeric', month: 'long', day: 'numeric' })}
+                {new Date().toLocaleDateString('es-PE', { timeZone: 'America/Lima', weekday: 'long', year: 'numeric', month: 'long', day: 'numeric' })}
               </span>
             </div>
             <h1 className="text-xl font-extrabold text-white tracking-tight">
@@ -239,7 +244,7 @@ export const OperationalDashboard: React.FC<OperationalDashboardProps> = ({
                     <tr key={p.id} className="hover:bg-slate-900/40">
                       <td className="p-2.5 font-mono text-indigo-300 font-bold">{p.employee_dni}</td>
                       <td className="p-2.5 text-white">{p.employee_name}</td>
-                      <td className="p-2.5 font-mono text-amber-300">{p.timestamp}</td>
+                      <td className="p-2.5 font-mono text-amber-300">{formatLimaTimestamp(p.timestamp)}</td>
                       <td className="p-2.5 font-mono text-[10px]">{p.verify_mode}</td>
                       <td className="p-2.5 font-mono text-[10px]">
                         <span className={`px-2 py-0.5 rounded font-bold ${

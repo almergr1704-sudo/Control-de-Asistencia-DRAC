@@ -22,6 +22,7 @@ import {
 } from 'lucide-react';
 import { RoleType } from '../types';
 import { VIEW_TO_GROUP, isViewAllowedForRole } from '../utils/router';
+import { getRoleLabel, normalizeRole } from '../utils/roleUtils';
 
 export interface MenuSubItem {
   id: string;
@@ -66,7 +67,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
     devices: false,
     vacations: false,
     papeletas: true,
-    security: activeRole === 'SECURITY_GUARD',
+    security: normalizeRole(activeRole) === 'VIGILANCIA',
     reports: false,
     admin: false,
     config: false,
@@ -95,8 +96,8 @@ export const Sidebar: React.FC<SidebarProps> = ({
     setIsOpenMobile(false);
   };
 
-  // Menu structure matching DRAC institutional requirements
-  const menuGroups: MenuGroup[] = activeRole === 'JEFE' || activeRole === 'SUPERVISOR' ? [
+  const canonicalRole = normalizeRole(activeRole);
+  const menuGroups: MenuGroup[] = canonicalRole === 'JEFE_AREA' ? [
     {
       id: 'inicio',
       label: 'Inicio',
@@ -168,7 +169,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
       id: 'org',
       label: 'Organización',
       icon: Building2,
-      allowedRoles: ['ADMIN_GENERAL', 'HR_ADMIN', 'JEFE_RRHH'],
+      allowedRoles: ['SUPER_ADMIN', 'ADMINISTRADOR_SISTEMA', 'JEFE_RRHH', 'RRHH'],
       subItems: [
         { id: 'org_deps', label: 'Dependencias' },
         { id: 'org_dirs', label: 'Direcciones / Órganos' },
@@ -182,7 +183,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
       id: 'personnel',
       label: 'Personal',
       icon: Users,
-      allowedRoles: ['ADMIN_GENERAL', 'HR_ADMIN', 'JEFE_RRHH', 'CONTROL_ASISTENCIA'],
+      allowedRoles: ['SUPER_ADMIN', 'ADMINISTRADOR_SISTEMA', 'JEFE_RRHH', 'RRHH', 'CONTROL_ASISTENCIA'],
       subItems: [
         { id: 'personnel_list', label: 'Directorio' },
         { id: 'personnel_new', label: 'Registrar Personal' },
@@ -196,7 +197,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
       id: 'shifts',
       label: 'Horarios',
       icon: Clock,
-      allowedRoles: ['ADMIN_GENERAL', 'HR_ADMIN', 'JEFE_RRHH', 'CONTROL_ASISTENCIA'],
+      allowedRoles: ['SUPER_ADMIN', 'ADMINISTRADOR_SISTEMA', 'JEFE_RRHH', 'RRHH', 'CONTROL_ASISTENCIA'],
       subItems: [
         { id: 'shifts_turnos', label: 'Turnos Laborales' },
         { id: 'shifts_horarios', label: 'Horarios Laborales' },
@@ -218,7 +219,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
       id: 'devices',
       label: 'Biométricos',
       icon: Cpu,
-      allowedRoles: ['ADMIN_GENERAL', 'HR_ADMIN', 'CONTROL_ASISTENCIA'],
+      allowedRoles: ['SUPER_ADMIN', 'ADMINISTRADOR_SISTEMA', 'RRHH', 'CONTROL_ASISTENCIA'],
       subItems: [
         { id: 'devices_list', label: 'Marcador ZKTeco G3' },
         { id: 'devices_biotime', label: 'Conexión BioTime PRO' },
@@ -237,7 +238,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
       subItems: [
         { id: 'vacations_new', label: 'Solicitar Vacaciones' },
         { id: 'vacations_requests', label: 'Mis Vacaciones' },
-        { id: 'vacations_approvals', label: 'Aprobaciones', allowedRoles: ['ADMIN_GENERAL', 'HR_ADMIN', 'JEFE_RRHH', 'CONTROL_ASISTENCIA', 'DIRECTOR_GENERAL'] },
+        { id: 'vacations_approvals', label: 'Aprobaciones', allowedRoles: ['SUPER_ADMIN', 'ADMINISTRADOR_SISTEMA', 'JEFE_RRHH', 'RRHH', 'CONTROL_ASISTENCIA', 'DIRECTOR_DEPENDENCIA'] },
         { id: 'vacations_history', label: 'Historial' },
       ],
     },
@@ -248,16 +249,16 @@ export const Sidebar: React.FC<SidebarProps> = ({
       subItems: [
         { id: 'papeletas_new', label: 'Nueva Papeleta' },
         { id: 'papeletas_my', label: 'Mis Papeletas' },
-        { id: 'papeletas_pending', label: 'Pendientes de VoBo', allowedRoles: ['ADMIN_GENERAL', 'HR_ADMIN', 'JEFE_RRHH', 'DIRECTOR_GENERAL'] },
-        { id: 'papeletas_approved', label: 'Aprobadas', allowedRoles: ['ADMIN_GENERAL', 'HR_ADMIN', 'JEFE_RRHH', 'DIRECTOR_GENERAL'] },
-        { id: 'papeletas_history', label: 'Historial General', allowedRoles: ['ADMIN_GENERAL', 'HR_ADMIN', 'JEFE_RRHH', 'CONTROL_ASISTENCIA'] },
+        { id: 'papeletas_pending', label: 'Pendientes de VoBo', allowedRoles: ['SUPER_ADMIN', 'ADMINISTRADOR_SISTEMA', 'JEFE_RRHH', 'RRHH', 'DIRECTOR_DEPENDENCIA'] },
+        { id: 'papeletas_approved', label: 'Aprobadas', allowedRoles: ['SUPER_ADMIN', 'ADMINISTRADOR_SISTEMA', 'JEFE_RRHH', 'RRHH', 'DIRECTOR_DEPENDENCIA'] },
+        { id: 'papeletas_history', label: 'Historial General', allowedRoles: ['SUPER_ADMIN', 'ADMINISTRADOR_SISTEMA', 'JEFE_RRHH', 'RRHH', 'CONTROL_ASISTENCIA'] },
       ],
     },
     {
       id: 'security',
       label: 'Vigilancia',
       icon: ShieldCheck,
-      allowedRoles: ['ADMIN_GENERAL', 'HR_ADMIN', 'VIGILANCIA', 'SECURITY_GUARD', 'JEFE_RRHH'],
+      allowedRoles: ['SUPER_ADMIN', 'ADMINISTRADOR_SISTEMA', 'RRHH', 'VIGILANCIA', 'JEFE_RRHH'],
       subItems: [
         { id: 'security_papeletas', label: 'Papeletas Autorizadas' },
         { id: 'security_exit', label: 'Registrar Salida Garita' },
@@ -269,7 +270,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
       id: 'reports',
       label: 'Reportes',
       icon: BarChart3,
-      allowedRoles: ['ADMIN_GENERAL', 'HR_ADMIN', 'JEFE_RRHH', 'DIRECTOR_GENERAL', 'CONTROL_ASISTENCIA'],
+      allowedRoles: ['SUPER_ADMIN', 'ADMINISTRADOR_SISTEMA', 'JEFE_RRHH', 'RRHH', 'DIRECTOR_DEPENDENCIA', 'CONTROL_ASISTENCIA'],
       subItems: [
         { id: 'reports_attendance', label: 'Reporte de Asistencia' },
         { id: 'reports_tardiness', label: 'Reporte de Tardanzas' },
@@ -284,7 +285,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
       id: 'admin',
       label: 'Administración',
       icon: Lock,
-      allowedRoles: ['ADMIN_GENERAL', 'HR_ADMIN'],
+      allowedRoles: ['SUPER_ADMIN', 'ADMINISTRADOR_SISTEMA', 'RRHH'],
       subItems: [
         { id: 'admin_users', label: 'Gestión de Usuarios' },
         { id: 'admin_roles', label: 'Roles y Permisos' },
@@ -295,7 +296,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
       id: 'config',
       label: 'Configuración',
       icon: Settings,
-      allowedRoles: ['ADMIN_GENERAL', 'HR_ADMIN'],
+      allowedRoles: ['SUPER_ADMIN', 'ADMINISTRADOR_SISTEMA', 'RRHH'],
       subItems: [{ id: 'config_system', label: 'Configuración Institucional' }],
     },
   ];
@@ -303,13 +304,13 @@ export const Sidebar: React.FC<SidebarProps> = ({
   // Filter groups by user role
   const visibleGroups = menuGroups.filter((g) => {
     if (!g.allowedRoles) return true;
-    return g.allowedRoles.includes(activeRole);
+    return g.allowedRoles.includes(canonicalRole);
   });
 
   const handleGroupHeaderClick = (group: MenuGroup) => {
     const validSubItems = group.subItems?.filter((sub) => {
-      if (sub.allowedRoles && !sub.allowedRoles.includes(activeRole)) return false;
-      return isViewAllowedForRole(sub.id, activeRole);
+      if (sub.allowedRoles && !sub.allowedRoles.includes(canonicalRole)) return false;
+      return isViewAllowedForRole(sub.id, canonicalRole);
     });
 
     if (validSubItems && validSubItems.length > 0) {
@@ -391,8 +392,8 @@ export const Sidebar: React.FC<SidebarProps> = ({
             const isExpanded = expandedGroups[group.id] ?? false;
 
             const validSubItems = group.subItems?.filter((sub) => {
-              if (sub.allowedRoles && !sub.allowedRoles.includes(activeRole)) return false;
-              return isViewAllowedForRole(sub.id, activeRole);
+              if (sub.allowedRoles && !sub.allowedRoles.includes(canonicalRole)) return false;
+              return isViewAllowedForRole(sub.id, canonicalRole);
             });
 
             const hasSubItems = validSubItems && validSubItems.length > 0;
@@ -459,10 +460,10 @@ export const Sidebar: React.FC<SidebarProps> = ({
               <PanelLeftOpen className="w-4 h-4" />
             </button>
           )}
-          <div className={`flex items-center gap-2 text-[11px] text-slate-400 ${isCollapsedDesktop ? 'md:justify-center' : ''}`} title={`Rol activo: ${activeRole}`}>
+          <div className={`flex items-center gap-2 text-[11px] text-slate-400 ${isCollapsedDesktop ? 'md:justify-center' : ''}`} title={`Rol activo: ${getRoleLabel(canonicalRole)}`}>
             <UserCheck className="w-3.5 h-3.5 text-emerald-400 shrink-0" />
             <span className={`truncate ${isCollapsedDesktop ? 'md:hidden' : ''}`}>
-              Rol: <strong className="text-white font-medium">{activeRole}</strong>
+              Rol: <strong className="text-white font-medium">{getRoleLabel(canonicalRole)}</strong>
             </span>
           </div>
         </div>

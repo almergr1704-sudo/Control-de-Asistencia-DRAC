@@ -24,7 +24,8 @@ import {
   Tag,
   Check,
 } from 'lucide-react';
-import { Turno, Horario, AsignacionHorario, TipoAsignacionHorario, Employee } from '../../types';
+import { Turno, Horario, AsignacionHorario, TipoAsignacionHorario, Employee, ReglasAsistenciaConfig } from '../../types';
+import { apiFetch } from '../../lib/apiClient';
 import {
   fetchTurnosFromSupabase,
   saveTurnoToSupabase,
@@ -36,7 +37,6 @@ import {
   saveAsignacionToSupabase,
   deleteAsignacionFromSupabase,
 } from '../../services/scheduleService';
-import { INITIAL_TURNOS, INITIAL_HORARIOS } from '../../data/initialData';
 import { normalizeInstitutionalName, normalizePersonName, normalizeText } from '../../utils/nameUtils';
 
 interface ShiftsSchedulesModuleProps {
@@ -48,19 +48,19 @@ interface ShiftsSchedulesModuleProps {
 
 export const ShiftsSchedulesModule: React.FC<ShiftsSchedulesModuleProps> = ({
   activeSubView,
-  activeRole = 'ADMIN_GENERAL',
+  activeRole = 'SUPER_ADMIN',
   employees = [],
   onRecordAudit,
 }) => {
   // Determine initial tab from activeSubView
-  const getInitialTab = (): 'turnos' | 'horarios' | 'asignaciones' | 'calculadora' => {
+  const getInitialTab = (): 'turnos' | 'horarios' | 'asignaciones' | 'reglas' | 'calculadora' => {
     if (activeSubView === 'shifts_turnos') return 'turnos';
     if (activeSubView === 'shifts_horarios') return 'horarios';
     if (activeSubView === 'shifts_assign') return 'asignaciones';
     return 'turnos';
   };
 
-  const [activeTab, setActiveTab] = useState<'turnos' | 'horarios' | 'asignaciones' | 'calculadora'>(getInitialTab());
+  const [activeTab, setActiveTab] = useState<'turnos' | 'horarios' | 'asignaciones' | 'reglas' | 'calculadora'>(getInitialTab());
 
   // Listen for changes in activeSubView prop
   useEffect(() => {
@@ -73,6 +73,24 @@ export const ShiftsSchedulesModule: React.FC<ShiftsSchedulesModuleProps> = ({
   const [turnos, setTurnos] = useState<Turno[]>([]);
   const [horarios, setHorarios] = useState<Horario[]>([]);
   const [asignaciones, setAsignaciones] = useState<AsignacionHorario[]>([]);
+  const [reglasForm, setReglasForm] = useState<ReglasAsistenciaConfig>({
+    id: 'default-drac',
+    nombre: 'Regla Institucional DRAC Cajamarca',
+    rebote_minutos: 2,
+    salida_criterio: 'PRIMERA',
+    tolerancia_entrada_min: 10,
+    tolerancia_salida_min: 0,
+    redondeo_modo: 'NINGUNO',
+    redondeo_minutos: 0,
+    ventanas_default_json: {
+      entry_before_min: 90,
+      entry_after_min: 120,
+      exit_before_min: 60,
+      exit_after_min: 240,
+    },
+    activo: true,
+  });
+  const [isSavingReglas, setIsSavingReglas] = useState(false);
   const [isLoading, setIsLoading] = useState(false);
   const [feedbackMessage, setFeedbackMessage] = useState<{ type: 'success' | 'error'; text: string } | null>(null);
 
@@ -160,10 +178,41 @@ export const ShiftsSchedulesModule: React.FC<ShiftsSchedulesModuleProps> = ({
       if (Array.isArray(tList)) setTurnos(tList);
       if (Array.isArray(hList)) setHorarios(hList);
       if (Array.isArray(aList)) setAsignaciones(aList);
+      try {
+        const regRes = await apiFetch('/api/reglas-asistencia');
+        const regJson = await regRes.json().catch(() => null);
+        if (regJson?.success && regJson?.data) {
+          setReglasForm(regJson.data);
+        }
+      } catch {}
     } catch (err) {
       console.warn('Aviso cargando datos de turnos/horarios:', err);
     } finally {
       setIsLoading(false);
+    }
+  };
+
+  const handleSaveReglas = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setIsSavingReglas(true);
+    try {
+      const res = await apiFetch('/api/reglas-asistencia', {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(reglasForm),
+      });
+      const json = await res.json().catch(() => null);
+      if (!res.ok || !json?.success) {
+        showFeedback('error', json?.message || 'No se pudieron actualizar las reglas de asistencia.');
+      } else {
+        setReglasForm(json.data);
+        showFeedback('success', 'Reglas de validez de marcaciones actualizadas correctamente.');
+        onRecordAudit?.('ACTUALIZAR_REGLAS_ASISTENCIA', `Reglas actualizadas (anti-rebote: ${json.data.rebote_minutos}m, salida: ${json.data.salida_criterio})`);
+      }
+    } catch (err: any) {
+      showFeedback('error', err?.message || 'Error de red guardando reglas de asistencia.');
+    } finally {
+      setIsSavingReglas(false);
     }
   };
 
@@ -766,6 +815,19 @@ export const ShiftsSchedulesModule: React.FC<ShiftsSchedulesModuleProps> = ({
 
           <button
             type="button"
+            onClick={() => setActiveTab('reglas')}
+            className={`px-4 py-2 rounded-lg text-xs font-bold transition-all flex items-center gap-2 whitespace-nowrap ${
+              activeTab === 'reglas'
+                ? 'bg-indigo-600 text-white shadow-sm'
+                : 'text-slate-400 hover:text-slate-200 hover:bg-slate-800/50'
+            }`}
+          >
+            <ShieldCheck className="w-3.5 h-3.5" />
+            Reglas de Validez
+          </button>
+
+          <button
+            type="button"
             onClick={() => setActiveTab('calculadora')}
             className={`px-4 py-2 rounded-lg text-xs font-bold transition-all flex items-center gap-2 whitespace-nowrap ${
               activeTab === 'calculadora'
@@ -1275,6 +1337,123 @@ export const ShiftsSchedulesModule: React.FC<ShiftsSchedulesModuleProps> = ({
             </div>
           )}
         </div>
+      )}
+
+      {/* ==================================================== */}
+      {/* TAB 3.5: REGLAS DE VALIDEZ DE MARCACIONES */}
+      {/* ==================================================== */}
+      {activeTab === 'reglas' && (
+        <form onSubmit={handleSaveReglas} className="bg-[#0F1115] border border-slate-800 rounded-xl p-5 space-y-5 text-xs">
+          <div className="flex items-center justify-between border-b border-slate-800 pb-3 flex-wrap gap-3">
+            <div className="flex items-center gap-2">
+              <ShieldCheck className="w-5 h-5 text-emerald-400" />
+              <div>
+                <h3 className="font-bold text-sm text-white">Reglas Institucionales de Validez de Marcaciones</h3>
+                <p className="text-xs text-slate-400">
+                  Las marcaciones descartadas nunca se eliminan de <code className="text-amber-300">marcaciones_raw</code>; se marcan con motivo auditable y no consolidan asistencia.
+                </p>
+              </div>
+            </div>
+            <button
+              type="submit"
+              disabled={isSavingReglas}
+              className="px-4 py-2 bg-emerald-600 hover:bg-emerald-500 disabled:opacity-50 text-white rounded-lg font-bold flex items-center gap-2"
+            >
+              <Save className="w-4 h-4" />
+              <span>{isSavingReglas ? 'Guardando...' : 'Guardar Reglas'}</span>
+            </button>
+          </div>
+
+          <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
+            <div className="space-y-1.5">
+              <label className="text-slate-300 font-semibold block">Anti-rebote mínimo (minutos)</label>
+              <input
+                type="number"
+                min={0}
+                max={60}
+                value={reglasForm.rebote_minutos}
+                onChange={(e) => setReglasForm({ ...reglasForm, rebote_minutos: Math.max(0, Number(e.target.value)) })}
+                className="w-full px-3 py-2 bg-[#090A0D] border border-slate-700 rounded-lg text-white font-mono"
+              />
+              <span className="text-[11px] text-slate-500 block">Marcaciones repetidas dentro de este lapso se descartan como REBOTE.</span>
+            </div>
+
+            <div className="space-y-1.5">
+              <label className="text-slate-300 font-semibold block">Regla de Ventana de Entrada</label>
+              <div className="px-3 py-2 bg-[#090A0D] border border-slate-800 rounded-lg text-emerald-300 font-mono text-xs">
+                PRIMERA marcación válida (fija RIS DRAC)
+              </div>
+              <span className="text-[11px] text-slate-500 block">Las posteriores dentro de la ventana se marcan como MARCACION_POSTERIOR_EN_VENTANA.</span>
+            </div>
+
+            <div className="space-y-1.5">
+              <label className="text-slate-300 font-semibold block">Criterio de Ventana de Salida</label>
+              <select
+                value={reglasForm.salida_criterio}
+                onChange={(e) => setReglasForm({ ...reglasForm, salida_criterio: e.target.value as 'PRIMERA' | 'ULTIMA' })}
+                className="w-full px-3 py-2 bg-[#090A0D] border border-slate-700 rounded-lg text-white"
+              >
+                <option value="PRIMERA">PRIMERA marcación en ventana de salida</option>
+                <option value="ULTIMA">ÚLTIMA marcación en ventana de salida</option>
+              </select>
+            </div>
+
+            <div className="space-y-1.5">
+              <label className="text-slate-300 font-semibold block">Tolerancia de Entrada (min)</label>
+              <input
+                type="number"
+                min={0}
+                max={120}
+                value={reglasForm.tolerancia_entrada_min}
+                onChange={(e) => setReglasForm({ ...reglasForm, tolerancia_entrada_min: Math.max(0, Number(e.target.value)) })}
+                className="w-full px-3 py-2 bg-[#090A0D] border border-slate-700 rounded-lg text-white font-mono"
+              />
+            </div>
+
+            <div className="space-y-1.5">
+              <label className="text-slate-300 font-semibold block">Tolerancia de Salida (min)</label>
+              <input
+                type="number"
+                min={0}
+                max={120}
+                value={reglasForm.tolerancia_salida_min}
+                onChange={(e) => setReglasForm({ ...reglasForm, tolerancia_salida_min: Math.max(0, Number(e.target.value)) })}
+                className="w-full px-3 py-2 bg-[#090A0D] border border-slate-700 rounded-lg text-white font-mono"
+              />
+            </div>
+
+            <div className="grid grid-cols-2 gap-2">
+              <div className="space-y-1.5">
+                <label className="text-slate-300 font-semibold block">Redondeo</label>
+                <select
+                  value={reglasForm.redondeo_modo}
+                  onChange={(e) => setReglasForm({ ...reglasForm, redondeo_modo: e.target.value as any })}
+                  className="w-full px-3 py-2 bg-[#090A0D] border border-slate-700 rounded-lg text-white"
+                >
+                  <option value="NINGUNO">NINGUNO</option>
+                  <option value="HACIA_ARRIBA">HACIA_ARRIBA</option>
+                  <option value="HACIA_ABAJO">HACIA_ABAJO</option>
+                  <option value="MAS_CERCANO">MAS_CERCANO</option>
+                </select>
+              </div>
+              <div className="space-y-1.5">
+                <label className="text-slate-300 font-semibold block">Bloque (min)</label>
+                <input
+                  type="number"
+                  min={0}
+                  max={60}
+                  value={reglasForm.redondeo_minutos}
+                  onChange={(e) => setReglasForm({ ...reglasForm, redondeo_minutos: Math.max(0, Number(e.target.value)) })}
+                  className="w-full px-3 py-2 bg-[#090A0D] border border-slate-700 rounded-lg text-white font-mono"
+                />
+              </div>
+            </div>
+          </div>
+
+          <div className="p-3 bg-[#090A0D] border border-slate-800 rounded-lg text-[11px] text-slate-400">
+            El motor evalúa las marcaciones estrictamente por ventana horaria del turno (ignorando la tecla F1/F2 del reloj) y soporta turnos partidos y nocturnos con cruce de medianoche.
+          </div>
+        </form>
       )}
 
       {/* ==================================================== */}

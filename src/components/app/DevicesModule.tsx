@@ -11,12 +11,14 @@ import {
   Horario,
   ResponsableDesignation,
 } from '../../types';
-import { getApiUrl } from '../../utils/apiConfig';
+import { apiFetch } from '../../lib/apiClient';
+import { normalizeRole } from '../../utils/roleUtils';
 import { AdmsPushSection } from './AdmsPushSection';
 import { DracZkAgentSection } from './DracZkAgentSection';
 import { DeviceUsersSection } from './DeviceUsersSection';
 import { BioTimeProPanel } from './BioTimeProPanel';
 import { ZkTecoSpec } from '../ZkTecoSpec';
+import { formatLimaTimestamp } from '../../utils/limaTime';
 import {
   Server,
   Activity,
@@ -117,7 +119,7 @@ export const DevicesModule: React.FC<DevicesModuleProps> = ({
         const cfg = (res as any)?.config ? (res as any).config : (res as BioTimePublicConfig);
         if (cfg?.host) setBioTimeSummary(cfg);
       } else {
-        const res = await fetch(getApiUrl('/api/zkteco/biotime/config'));
+        const res = await apiFetch('/api/zkteco/biotime/config');
         const data = await res.json();
         if (data?.config?.host) setBioTimeSummary(data.config);
       }
@@ -215,7 +217,12 @@ export const DevicesModule: React.FC<DevicesModuleProps> = ({
     status: devices[0]?.status || 'ONLINE',
     protocol: devices[0]?.protocol || 'TCP',
     location_detail: devices[0]?.location_detail || 'Entrada Principal - Sede Central DRAC Cajamarca',
+    habilitado: devices[0]?.habilitado !== false,
+    adms_habilitado: devices[0]?.adms_habilitado !== false,
+    modo_captura: (devices[0]?.modo_captura || (devices[0]?.protocol === 'PUSH_ADMS' ? 'ADMS_PUSH' : 'HIBRIDO')) as 'TCP_POLLING' | 'ADMS_PUSH' | 'HIBRIDO',
+    ips_permitidas_csv: Array.isArray(devices[0]?.ips_permitidas) ? devices[0].ips_permitidas.join(', ') : '',
   });
+  const [isReleasingLease, setIsReleasingLease] = useState(false);
 
   const syncFormWithDevice = (dev: DispositivoZkTeco) => {
     setFormData({
@@ -233,6 +240,10 @@ export const DevicesModule: React.FC<DevicesModuleProps> = ({
       status: dev.status || 'ONLINE',
       protocol: dev.protocol || 'TCP',
       location_detail: dev.location_detail || 'Entrada Principal - Sede Central DRAC Cajamarca',
+      habilitado: dev.habilitado !== false,
+      adms_habilitado: dev.adms_habilitado !== false,
+      modo_captura: (dev.modo_captura || (dev.protocol === 'PUSH_ADMS' ? 'ADMS_PUSH' : 'HIBRIDO')) as 'TCP_POLLING' | 'ADMS_PUSH' | 'HIBRIDO',
+      ips_permitidas_csv: Array.isArray(dev.ips_permitidas) ? dev.ips_permitidas.join(', ') : '',
     });
     setFormErrors({});
   };
@@ -308,29 +319,17 @@ export const DevicesModule: React.FC<DevicesModuleProps> = ({
   }, [isEditing]);
 
   const canManage = useMemo(() => {
-    if (!activeRole) return true;
-    const roleUpper = String(activeRole).toUpperCase();
-    if (
-      roleUpper.includes('ADMIN') ||
-      roleUpper.includes('JEFE') ||
-      roleUpper.includes('TI') ||
-      roleUpper.includes('SISTEMA') ||
-      roleUpper.includes('SUPERVISOR') ||
-      roleUpper.includes('DIRECTOR') ||
-      roleUpper.includes('CONTROL')
-    ) {
-      return true;
-    }
+    if (!activeRole) return false;
+    const canonical = normalizeRole(activeRole);
     return [
-      'ADMIN_GENERAL',
-      'HR_ADMIN',
+      'SUPER_ADMIN',
+      'ADMINISTRADOR_SISTEMA',
+      'DIRECTOR_DEPENDENCIA',
       'JEFE_RRHH',
+      'RRHH',
+      'JEFE_AREA',
       'CONTROL_ASISTENCIA',
-      'SUPERVISOR',
-      'DIRECTOR_GENERAL',
-      'ADMIN',
-      'OPERADOR',
-    ].includes(activeRole);
+    ].includes(canonical);
   }, [activeRole]);
 
   const handleCopy = (text: string, key: string) => {
@@ -414,6 +413,11 @@ export const DevicesModule: React.FC<DevicesModuleProps> = ({
     setIsSavingDevice(true);
     setDeviceSaveMessage(null);
 
+    const allowedIpsList = String(formData.ips_permitidas_csv || '')
+      .split(/[,\s]+/)
+      .map((s) => s.trim())
+      .filter(Boolean);
+
     const payload = {
       name: formData.name.trim(),
       model: formData.model.trim(),
@@ -429,6 +433,10 @@ export const DevicesModule: React.FC<DevicesModuleProps> = ({
       status: formData.status,
       protocol: formData.protocol,
       location_detail: formData.location_detail.trim(),
+      habilitado: Boolean(formData.habilitado),
+      adms_habilitado: Boolean(formData.adms_habilitado),
+      modo_captura: formData.modo_captura,
+      ips_permitidas: allowedIpsList,
       user_role: activeRole,
       user_name: 'Administrador DRAC',
     };
@@ -456,13 +464,12 @@ export const DevicesModule: React.FC<DevicesModuleProps> = ({
 
           // Replicar en segundo plano al servidor central HTTP si está disponible
           try {
-            fetch(getApiUrl(`/api/zkteco/devices/${selectedDevice.id}`), {
+            apiFetch(`/api/zkteco/devices/${selectedDevice.id}`, {
               method: 'PUT',
               headers: {
                 'Content-Type': 'application/json',
-                'x-user-role': activeRole,
+                'x-user-role': normalizeRole(activeRole),
                 'x-user-name': 'Administrador DRAC',
-                'x-user-id': 'admin-drac',
               },
               body: JSON.stringify(payload),
             }).catch(() => {});
@@ -486,8 +493,7 @@ export const DevicesModule: React.FC<DevicesModuleProps> = ({
 
     // 2. HTTP Fetch fallback (Web or Local API Server)
     try {
-      const url = getApiUrl(`/api/zkteco/devices/${selectedDevice.id}`);
-      const res = await fetch(url, {
+      const res = await apiFetch(`/api/zkteco/devices/${selectedDevice.id}`, {
         method: 'PUT',
         headers: {
           'Content-Type': 'application/json',
@@ -698,7 +704,7 @@ export const DevicesModule: React.FC<DevicesModuleProps> = ({
 
     // 2. HTTP Server Endpoint
     try {
-      fetch(getApiUrl('/api/zkteco/devices'), {
+      apiFetch('/api/zkteco/devices', {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
@@ -749,7 +755,7 @@ export const DevicesModule: React.FC<DevicesModuleProps> = ({
     }
 
     try {
-      fetch(getApiUrl(`/api/zkteco/devices/${devId}`), {
+      apiFetch(`/api/zkteco/devices/${devId}`, {
         method: 'DELETE',
         headers: {
           'x-user-role': activeRole,
@@ -832,7 +838,7 @@ export const DevicesModule: React.FC<DevicesModuleProps> = ({
     }
 
     try {
-      const res = await fetch(getApiUrl(`/api/zkteco/devices/${selectedDevice.id}`), {
+      const res = await apiFetch(`/api/zkteco/devices/${selectedDevice.id}`, {
         method: 'PUT',
         headers: {
           'Content-Type': 'application/json',
@@ -933,7 +939,7 @@ export const DevicesModule: React.FC<DevicesModuleProps> = ({
 
     // Backend sync route fallback
     try {
-      const res = await fetch(getApiUrl(`/api/zkteco/devices/${dev.id}/sync`), {
+      const res = await apiFetch(`/api/zkteco/devices/${dev.id}/sync`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ port: targetPort }),
@@ -1000,7 +1006,7 @@ export const DevicesModule: React.FC<DevicesModuleProps> = ({
       }
     } else {
       try {
-        const res = await fetch(getApiUrl('/api/zkteco/biotime/sync'), {
+        const res = await apiFetch('/api/zkteco/biotime/sync', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({
@@ -1084,7 +1090,7 @@ export const DevicesModule: React.FC<DevicesModuleProps> = ({
     }
 
     try {
-      const res = await fetch(getApiUrl('/api/zkteco/diagnose-pipeline'), {
+      const res = await apiFetch('/api/zkteco/diagnose-pipeline', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
@@ -1686,7 +1692,7 @@ export const DevicesModule: React.FC<DevicesModuleProps> = ({
                       <div className="flex items-center gap-2">
                         <Edit3 className="w-4 h-4 text-indigo-400" />
                         <h4 className="font-bold text-xs uppercase text-indigo-300 tracking-wider">
-                          Modificar Parámetros del Marcador Biométrico (Base de Datos Supabase & Local)
+                          Modificar Parámetros del Marcador Biométrico (Servidor Central & Local)
                         </h4>
                       </div>
                       <span className="text-[11px] text-slate-400">
@@ -1961,13 +1967,65 @@ export const DevicesModule: React.FC<DevicesModuleProps> = ({
                             className="w-full px-3 py-2 bg-slate-900 border border-slate-700 rounded-lg text-white text-xs focus:outline-none focus:border-indigo-500"
                           />
                         </div>
+
+                        {/* Modo de captura */}
+                        <div className="md:col-span-2 space-y-1">
+                          <label className="text-[10px] uppercase font-bold text-slate-300 block">
+                            Modo de Captura
+                          </label>
+                          <select
+                            value={formData.modo_captura}
+                            onChange={(e) => setFormData({ ...formData, modo_captura: e.target.value as any })}
+                            className="w-full px-3 py-2 bg-slate-900 border border-slate-700 rounded-lg text-white text-xs focus:outline-none focus:border-indigo-500"
+                          >
+                            <option value="HIBRIDO">HÍBRIDO (TCP + ADMS)</option>
+                            <option value="TCP_POLLING">TCP_POLLING (Colector LAN)</option>
+                            <option value="ADMS_PUSH">ADMS_PUSH (Empuje directo + respaldo lento)</option>
+                          </select>
+                        </div>
+
+                        {/* Lista blanca IP ADMS */}
+                        <div className="md:col-span-2 space-y-1">
+                          <label className="text-[10px] uppercase font-bold text-slate-300 block">
+                            IPs Permitidas ADMS (separadas por coma)
+                          </label>
+                          <input
+                            type="text"
+                            value={formData.ips_permitidas_csv}
+                            onChange={(e) => setFormData({ ...formData, ips_permitidas_csv: e.target.value })}
+                            placeholder="Vacío = cualquier IP registrada, o ej: 192.168.1.198"
+                            className="w-full px-3 py-2 bg-slate-900 border border-slate-700 rounded-lg text-white font-mono text-xs focus:outline-none focus:border-indigo-500"
+                          />
+                        </div>
+
+                        {/* Habilitado & ADMS habilitado */}
+                        <div className="md:col-span-4 flex flex-wrap items-center gap-6 pt-1">
+                          <label className="flex items-center gap-2 text-slate-200 cursor-pointer text-xs">
+                            <input
+                              type="checkbox"
+                              checked={formData.habilitado}
+                              onChange={(e) => setFormData({ ...formData, habilitado: e.target.checked })}
+                              className="rounded border-slate-700 bg-slate-900 text-emerald-500"
+                            />
+                            <span>Dispositivo habilitado para lectura y recepción</span>
+                          </label>
+                          <label className="flex items-center gap-2 text-slate-200 cursor-pointer text-xs">
+                            <input
+                              type="checkbox"
+                              checked={formData.adms_habilitado}
+                              onChange={(e) => setFormData({ ...formData, adms_habilitado: e.target.checked })}
+                              className="rounded border-slate-700 bg-slate-900 text-indigo-500"
+                            />
+                            <span>Habilitar recepción ADMS Push (/iclock/*)</span>
+                          </label>
+                        </div>
                       </div>
                     </div>
 
                     {/* Bottom Form Actions */}
                     <div className="pt-4 border-t border-slate-800 flex items-center justify-between flex-wrap gap-2">
                       <div className="text-[11px] text-slate-400">
-                        Al guardar, la configuración se sincronizará con la base de datos central Supabase y el archivo local.
+                        Al guardar, la configuración se sincronizará con la base de datos central PostgreSQL y el archivo local.
                       </div>
                       <div className="flex items-center gap-2">
                         <button
@@ -2137,6 +2195,76 @@ export const DevicesModule: React.FC<DevicesModuleProps> = ({
                           <div className="text-slate-500">Electron Desktop</div>
                         </div>
                       </div>
+                    </div>
+
+                    {/* Hardening ADMS & Collector Lease Card */}
+                    <div className="p-3.5 bg-[#090A0D] border border-slate-800 rounded-xl flex flex-wrap items-center justify-between gap-3 text-xs">
+                      <div className="space-y-1">
+                        <div className="flex items-center gap-2 flex-wrap">
+                          <span className="font-bold text-slate-200">Modo Captura:</span>
+                          <span className="px-2 py-0.5 rounded font-mono text-[10px] bg-indigo-950 text-indigo-300 border border-indigo-800">
+                            {selectedDevice.modo_captura || (selectedDevice.protocol === 'PUSH_ADMS' ? 'ADMS_PUSH' : 'HIBRIDO')}
+                          </span>
+                          <span className={`px-2 py-0.5 rounded font-mono text-[10px] border ${
+                            selectedDevice.habilitado !== false
+                              ? 'bg-emerald-950/60 text-emerald-300 border-emerald-800'
+                              : 'bg-rose-950/60 text-rose-300 border-rose-800'
+                          }`}>
+                            {selectedDevice.habilitado !== false ? 'HABILITADO' : 'DESHABILITADO'}
+                          </span>
+                          <span className={`px-2 py-0.5 rounded font-mono text-[10px] border ${
+                            selectedDevice.adms_habilitado !== false
+                              ? 'bg-sky-950/60 text-sky-300 border-sky-800'
+                              : 'bg-slate-900 text-slate-400 border-slate-700'
+                          }`}>
+                            {selectedDevice.adms_habilitado !== false ? 'ADMS ACTIVO' : 'ADMS BLOQUEADO'}
+                          </span>
+                        </div>
+                        <div className="text-[11px] text-slate-400 font-mono flex flex-wrap gap-3">
+                          <span>
+                            IPs ADMS: {Array.isArray(selectedDevice.ips_permitidas) && selectedDevice.ips_permitidas.length > 0 ? selectedDevice.ips_permitidas.join(', ') : 'Sin restricción IP'}
+                          </span>
+                          <span>
+                            Colector Lease: <strong className="text-amber-300">{selectedDevice.colector_asignado_id || 'Sin colector asignado'}</strong>
+                            {selectedDevice.colector_lease_expira_en && (
+                              <span className="text-slate-500"> (expira {new Date(selectedDevice.colector_lease_expira_en).toLocaleTimeString('es-PE')})</span>
+                            )}
+                          </span>
+                        </div>
+                      </div>
+
+                      {canManage && selectedDevice.colector_asignado_id && (
+                        <button
+                          type="button"
+                          disabled={isReleasingLease}
+                          onClick={async () => {
+                            setIsReleasingLease(true);
+                            try {
+                              const res = await apiFetch(`/api/devices/${encodeURIComponent(selectedDevice.id)}/reassign-collector`, {
+                                method: 'POST',
+                                headers: { 'Content-Type': 'application/json' },
+                                body: JSON.stringify({ new_collector_id: null }),
+                              });
+                              const json = await res.json().catch(() => null);
+                              if (res.ok && json?.success && json.data) {
+                                setSelectedDevice(json.data);
+                                setDeviceSaveMessage({ type: 'success', text: json.message || 'Lease de colector liberado.' });
+                                onRefreshDevices?.();
+                              } else {
+                                setDeviceSaveMessage({ type: 'error', text: json?.message || 'No se pudo liberar el lease.' });
+                              }
+                            } catch (err: any) {
+                              setDeviceSaveMessage({ type: 'error', text: err?.message || 'Error liberando lease de colector.' });
+                            } finally {
+                              setIsReleasingLease(false);
+                            }
+                          }}
+                          className="px-3 py-1.5 bg-amber-600/20 hover:bg-amber-600/30 text-amber-300 border border-amber-600/40 rounded-lg text-[11px] font-semibold flex items-center gap-1.5"
+                        >
+                          <RefreshCw className={`w-3.5 h-3.5 ${isReleasingLease ? 'animate-spin' : ''}`} />
+                          <span>Liberar / Reasignar Colector</span>
+                        </button>
+                      )}
                     </div>
 
                     {/* Metadata / Audit Footer */}
@@ -2321,7 +2449,7 @@ export const DevicesModule: React.FC<DevicesModuleProps> = ({
                               <tr key={p.id} className="hover:bg-slate-900/40">
                                 <td className="p-2.5 font-mono text-indigo-300 font-bold">{p.employee_dni}</td>
                                 <td className="p-2.5 text-white">{p.employee_name}</td>
-                                <td className="p-2.5 font-mono text-slate-300">{p.timestamp}</td>
+                                <td className="p-2.5 font-mono text-slate-300">{formatLimaTimestamp(p.timestamp)}</td>
                                 <td className="p-2.5 font-mono text-[10px]">{p.verify_mode}</td>
                                 <td className="p-2.5">
                                   <span className="px-1.5 py-0.5 rounded text-[10px] font-mono bg-slate-800 text-slate-300">

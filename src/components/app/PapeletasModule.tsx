@@ -106,15 +106,18 @@ export const PapeletasModule: React.FC<PapeletasModuleProps> = ({
     return employees.find((e) => e.dni === activeUserDni) || employees[0] || null;
   }, [currentUser, employees, activeUserDni]);
 
-  // Is security/gatekeeper role or view
   const isSecurityView =
     activeView?.startsWith('security_') ||
-    activeRole === 'VIGILANCIA' ||
-    activeRole === 'SECURITY_GUARD';
+    activeRole === 'VIGILANCIA';
 
-  const isStrictWorker = activeRole === 'TRABAJADOR' || activeRole === 'EMPLOYEE';
-  const isBossRole = activeRole === 'JEFE' || activeRole === 'SUPERVISOR' || activeRole === 'DIRECTOR_GENERAL';
-  const isHRAdmin = activeRole === 'HR_ADMIN' || activeRole === 'JEFE_RRHH' || activeRole === 'ADMIN_GENERAL' || activeRole === 'CONTROL_ASISTENCIA';
+  const isStrictWorker = activeRole === 'TRABAJADOR';
+  const isBossRole = activeRole === 'JEFE_AREA' || activeRole === 'DIRECTOR_DEPENDENCIA';
+  const isHRAdmin =
+    activeRole === 'RRHH' ||
+    activeRole === 'JEFE_RRHH' ||
+    activeRole === 'SUPER_ADMIN' ||
+    activeRole === 'ADMINISTRADOR_SISTEMA' ||
+    activeRole === 'CONTROL_ASISTENCIA';
 
   // Active Encargaturas where current user is the encargado temporal
   const activeEncargaturasAsEncargado = useMemo(() => {

@@ -39,7 +39,7 @@ export const ERDViewer: React.FC = () => {
         { name: 'subarea_id', type: 'UUID (FK -> areas.id)', isFk: true },
         { name: 'supervisor_id', type: 'UUID (FK -> empleados.id)', isFk: true },
         { name: 'hr_contact_id', type: 'UUID (FK -> empleados.id)', isFk: true },
-        { name: 'role', type: 'ENUM (EMPLOYEE, SUPERVISOR, HR_ADMIN, SECURITY_GUARD)', isKey: false },
+        { name: 'role', type: 'ENUM (SUPER_ADMIN, ADMINISTRADOR_SISTEMA, JEFE_RRHH, RRHH, DIRECTOR_DEPENDENCIA, JEFE_AREA, CONTROL_ASISTENCIA, VIGILANCIA, TRABAJADOR)', isKey: false },
         { name: 'hire_date', type: 'DATE', isKey: false },
       ],
     },

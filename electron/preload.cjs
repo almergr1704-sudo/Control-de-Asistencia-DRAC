@@ -111,6 +111,24 @@ contextBridge.exposeInMainWorld('electronAPI', {
   saveAsignacion: (asignacion) => ipcRenderer.invoke('asignaciones:save', asignacion),
   deleteAsignacion: (id) => ipcRenderer.invoke('asignaciones:delete', id),
 
+  // Colector Automático en Segundo Plano (Fase 3)
+  getCollectorConfig: () => ipcRenderer.invoke('collector:get-config'),
+  saveCollectorConfig: (config = {}) => ipcRenderer.invoke('collector:save-config', config),
+  getCollectorStatus: () => ipcRenderer.invoke('collector:get-status'),
+  flushCollectorOutbox: () => ipcRenderer.invoke('collector:flush-outbox'),
+  syncDeviceClock: (deviceIdOrSn) => ipcRenderer.invoke('collector:sync-device-clock', deviceIdOrSn),
+  retryCollectorQuarantine: () => ipcRenderer.invoke('collector:retry-quarantine'),
+  onCollectorNewPunches: (callback) => {
+    const handler = (_event, punches) => callback(punches);
+    ipcRenderer.on('collector:new-punches', handler);
+    return () => ipcRenderer.removeListener('collector:new-punches', handler);
+  },
+  onCollectorStatus: (callback) => {
+    const handler = (_event, status) => callback(status);
+    ipcRenderer.on('collector:status', handler);
+    return () => ipcRenderer.removeListener('collector:status', handler);
+  },
+
   // Controles de ventana
   minimize: () => ipcRenderer.send('window:minimize'),
   maximize: () => ipcRenderer.send('window:maximize'),

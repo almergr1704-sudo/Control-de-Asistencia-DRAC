@@ -1,4 +1,5 @@
 import React, { useState, useEffect, useMemo, useCallback, useRef } from 'react';
+import { AlertTriangle, RefreshCw, ShieldCheck, X } from 'lucide-react';
 import {
   RoleType,
   Employee,
@@ -19,26 +20,7 @@ import {
   Encargatura,
   AuditLog,
   EmployeeAssignmentHistory,
-  SecurityConfig,
 } from './types';
-import {
-  INITIAL_DEPENDENCIAS,
-  INITIAL_DIRECCIONES_ORGANOS,
-  INITIAL_AREAS,
-  INITIAL_CARGOS,
-  INITIAL_RESPONSABLES,
-  INITIAL_TURNOS,
-  INITIAL_HORARIOS,
-  INITIAL_EMPLOYEES,
-  INITIAL_DEVICES,
-  INITIAL_RAW_PUNCHES,
-  INITIAL_ATTENDANCE,
-  INITIAL_PAPELETAS,
-  INITIAL_VACACIONES,
-  INITIAL_ENCARGATURAS,
-  INITIAL_PAPELETA_AUDITS,
-  INITIAL_AUDIT_LOGS,
-} from './data/initialData';
 import { Sidebar } from './components/Sidebar';
 import { Header } from './components/Header';
 import { LoginPage } from './components/auth/LoginPage';
@@ -63,15 +45,12 @@ import { ZkTecoSpec } from './components/ZkTecoSpec';
 import { ApiConsole } from './components/ApiConsole';
 
 import { attendanceService } from './services/attendanceService';
+import { restoreAuthSession, logoutUser } from './services/authService';
+import { apiFetch, fetchServerHealth, HealthStatus } from './lib/apiClient';
+import { useRealtime, deduplicatePunches, RealtimeWsEvent } from './hooks/useRealtime';
 import { VIEW_TO_HASH, HASH_TO_VIEW } from './utils/router';
-import { getApiUrl } from './utils/apiConfig';
 import { normalizePersonName, normalizeInstitutionalName, normalizeText } from './utils/nameUtils';
-import {
-  subscribeToDracRealtime,
-  bootstrapSupabaseConfig,
-  getSavedSupabaseConfig,
-  isPlaceholderSupabaseUrl,
-} from './lib/supabaseClient';
+import { normalizeRole, normalizeRoleList } from './utils/roleUtils';
 
 export const App: React.FC = () => {
   // Navigation & View Routing State
@@ -85,232 +64,55 @@ export const App: React.FC = () => {
   const [isOpenMobile, setIsOpenMobile] = useState<boolean>(false);
   const [isSidebarCollapsed, setIsSidebarCollapsed] = useState<boolean>(false);
 
-  // Authentication & Active Profile State
-  const [employees, setEmployees] = useState<Employee[]>(() => {
-    if (typeof window !== 'undefined') {
-      const stored = localStorage.getItem('drac_employees');
-      if (stored) {
-        try {
-          const parsed = JSON.parse(stored);
-          if (Array.isArray(parsed) && parsed.length > 0) return parsed;
-        } catch (_) {}
-      }
-    }
-    return INITIAL_EMPLOYEES;
-  });
-
-  const [currentUser, setCurrentUser] = useState<Employee | null>(() => {
-    return employees[0] || INITIAL_EMPLOYEES[0] || null;
-  });
-
-  const [activeRole, setActiveRole] = useState<RoleType>(() => {
-    return (currentUser?.role as RoleType) || 'ADMIN_GENERAL';
-  });
+  // Authentication & Session State (JWT lives strictly in memory; refresh token in HttpOnly cookie)
+  const [authChecking, setAuthChecking] = useState<boolean>(true);
+  const [serverHealth, setServerHealth] = useState<HealthStatus | null>(null);
+  const [employees, setEmployees] = useState<Employee[]>([]);
+  const [currentUser, setCurrentUser] = useState<Employee | null>(null);
+  const [activeRole, setActiveRole] = useState<RoleType>('TRABAJADOR');
 
   // Modal States
   const [showProfileModal, setShowProfileModal] = useState<boolean>(false);
   const [showPasswordChangeModal, setShowPasswordChangeModal] = useState<boolean>(false);
+  const [showResetConfirmModal, setShowResetConfirmModal] = useState<boolean>(false);
 
-  // Core Institutional Entity States
-  const [dependencias, setDependencias] = useState<Dependencia[]>(() => {
-    if (typeof window !== 'undefined') {
-      const s = localStorage.getItem('drac_dependencias');
-      if (s) try { return JSON.parse(s); } catch (_) {}
-    }
-    return [
-      {
-        id: 'dep-01',
-        code: 'SEDE-01',
-        name: 'Sede Central - DRAC Cajamarca',
-        type: 'SEDE_CENTRAL',
-        ubigeo: '060101',
-        address: 'Jr. Huánuco N° 100, Cajamarca',
-        active: true,
-        created_at: '2026-01-01T08:00:00Z',
-      },
-      {
-        id: 'dep-02',
-        code: 'AA-JAEN',
-        name: 'Agencia Agraria Jaén',
-        type: 'AGENCIA_AGRARIA',
-        ubigeo: '060801',
-        address: 'Calle Mariscal Castilla 420, Jaén',
-        active: true,
-        created_at: '2026-01-01T08:00:00Z',
-      },
-      {
-        id: 'dep-03',
-        code: 'AA-CHOTA',
-        name: 'Agencia Agraria Chota',
-        type: 'AGENCIA_AGRARIA',
-        ubigeo: '060401',
-        address: 'Jr. Inca Garcilaso de la Vega 210, Chota',
-        active: true,
-        created_at: '2026-01-01T08:00:00Z',
-      },
-    ];
-  });
+  // Core Institutional Entity States (empty until loaded from central PostgreSQL / API)
+  const [dependencias, setDependencias] = useState<Dependencia[]>([]);
+  const [direccionesOrganos, setDireccionesOrganos] = useState<DireccionOrgano[]>([]);
+  const [areas, setAreas] = useState<Area[]>([]);
+  const [cargos, setCargos] = useState<Cargo[]>([]);
+  const [responsables, setResponsables] = useState<ResponsableDesignation[]>([]);
+  const [turnos, setTurnos] = useState<Turno[]>([]);
+  const [horarios, setHorarios] = useState<Horario[]>([]);
+  const [devices, setDevices] = useState<DispositivoZkTeco[]>([]);
+  const [rawPunches, setRawPunches] = useState<MarcacionRaw[]>([]);
+  const [attendance, setAttendance] = useState<AsistenciaProcesada[]>([]);
+  const [papeletas, setPapeletas] = useState<PapeletaSalida[]>([]);
+  const [papeletaAudits] = useState<PapeletaAudit[]>([]);
+  const [vacaciones, setVacaciones] = useState<Vacacion[]>([]);
+  const [encargaturas, setEncargaturas] = useState<Encargatura[]>([]);
+  const [auditLogs, setAuditLogs] = useState<AuditLog[]>([]);
+  const [assignmentHistory] = useState<EmployeeAssignmentHistory[]>([]);
 
-  const [direccionesOrganos, setDireccionesOrganos] = useState<DireccionOrgano[]>(() => {
-    if (typeof window !== 'undefined') {
-      const s = localStorage.getItem('drac_direcciones');
-      if (s) try { return JSON.parse(s); } catch (_) {}
-    }
-    return [
-      {
-        id: 'dir-01',
-        code: 'DIR-ADM',
-        name: 'Dirección de Administración',
-        type: 'ORGANO_APOYO',
-        dependencia_id: 'dep-01',
-        dependencia_name: 'Sede Central - DRAC Cajamarca',
-        active: true,
-        created_at: '2026-01-01T08:00:00Z',
-      },
-      {
-        id: 'dir-02',
-        code: 'DIR-AGR',
-        name: 'Dirección de Competitividad Agraria',
-        type: 'DIRECCION',
-        dependencia_id: 'dep-01',
-        dependencia_name: 'Sede Central - DRAC Cajamarca',
-        active: true,
-        created_at: '2026-01-01T08:00:00Z',
-      },
-      {
-        id: 'dir-03',
-        code: 'DIR-INFRA',
-        name: 'Dirección de Infraestructura Agraria y Riego',
-        type: 'DIRECCION',
-        dependencia_id: 'dep-01',
-        dependencia_name: 'Sede Central - DRAC Cajamarca',
-        active: true,
-        created_at: '2026-01-01T08:00:00Z',
-      },
-    ];
-  });
+  const realtimeDebounceRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
-  const [areas, setAreas] = useState<Area[]>(() => {
-    if (typeof window !== 'undefined') {
-      const s = localStorage.getItem('drac_areas');
-      if (s) try { return JSON.parse(s); } catch (_) {}
-    }
-    return [
-      {
-        id: 'area-01',
-        code: 'RRHH',
-        name: 'Oficina de Recursos Humanos (Personal)',
-        tipo: 'OFICINA',
-        dependencia_id: 'dep-01',
-        dependencia_name: 'Sede Central - DRAC Cajamarca',
-        direccion_organo_id: 'dir-01',
-        direccion_organo_name: 'Dirección de Administración',
-        active: true,
-        created_at: '2026-01-01T08:00:00Z',
-      },
-      {
-        id: 'area-02',
-        code: 'SAN-VEG',
-        name: 'Área de Sanidad Vegetal',
-        tipo: 'AREA',
-        dependencia_id: 'dep-01',
-        dependencia_name: 'Sede Central - DRAC Cajamarca',
-        direccion_organo_id: 'dir-02',
-        direccion_organo_name: 'Dirección de Competitividad Agraria',
-        active: true,
-        created_at: '2026-01-01T08:00:00Z',
-      },
-    ];
-  });
-
-  const [cargos, setCargos] = useState<Cargo[]>(() => {
-    if (typeof window !== 'undefined') {
-      const s = localStorage.getItem('drac_cargos');
-      if (s) try { return JSON.parse(s); } catch (_) {}
-    }
-    return [
-      { id: 'c-01', code: 'ADM-SIS', name: 'Administrador General del Sistema', nivel_jerarquico: 'DIRECTIVO', active: true },
-      { id: 'c-02', code: 'ESP-AGR', name: 'Especialista Agrícola Principal', nivel_jerarquico: 'PROFESIONAL', active: true },
-      { id: 'c-03', code: 'ANA-RRHH', name: 'Analista de Recursos Humanos', nivel_jerarquico: 'PROFESIONAL', active: true },
-      { id: 'c-04', code: 'TEC-MEC', name: 'Técnico de Maquinaria Agropecuaria', nivel_jerarquico: 'TECNICO', active: true },
-    ];
-  });
-
-  const [responsables, setResponsables] = useState<ResponsableDesignation[]>(INITIAL_RESPONSABLES);
-  const [turnos, setTurnos] = useState<Turno[]>(INITIAL_TURNOS);
-  const [horarios, setHorarios] = useState<Horario[]>(INITIAL_HORARIOS);
-  const [devices, setDevices] = useState<DispositivoZkTeco[]>(() => {
-    const defaultDev: DispositivoZkTeco = {
-      id: 'dev-01',
-      name: 'ZKTeco G3 Sede Central (Entrada Principal)',
-      serial_number: 'AEH2223460040',
-      ip_address: '192.168.1.198',
-      port: 7496,
-      comm_key: 0,
-      device_id_num: 1,
-      netmask: '255.255.255.0',
-      gateway: '192.168.1.1',
-      dns: '200.48.225.130',
-      platform: 'ZMN220_TFT',
-      model: 'ZKTeco G3',
-      protocol: 'TCP',
-      location_detail: 'Entrada Principal Sede Central - DRAC Cajamarca',
-      mac_address: '00:17:61:10:74:7F',
-      device_type: 'FACIAL_G3',
-      firmware_version: 'Ver 1.14.0-build54',
-      status: 'ONLINE',
-      tcp_status: 'ONLINE',
-      agent_status: 'ONLINE',
-      last_activity: new Date().toISOString(),
-      last_sync: new Date().toISOString(),
-      last_latency_ms: 18,
-      log_count: 0,
-      enrolled_user_count: 142,
-      dependencia_id: 'dep-01',
-      dependencia_name: 'SEDE CENTRAL - DRAC CAJAMARCA',
-      dependencia_tipo: 'SEDE_CENTRAL',
-      operator_pc: '192.168.1.33',
-      push_enabled: true,
-      push_server_address: '192.168.1.29',
-      push_server_port: 8088,
-      push_endpoint: '/iclock/cdata',
-      push_protocol: 'HTTP',
-      push_interval: 5,
-      biotime_config: {
-        enabled: true,
-        web_port: 8088,
-        db_type: 'PostgreSQL',
-        db_host: '192.168.1.29',
-        db_port: 7496,
-        db_name: 'biotime',
-        db_user: 'postgres',
-      },
-      config_version: 1,
-    };
-
-    if (typeof window !== 'undefined') {
-      try {
-        const stored = JSON.parse(localStorage.getItem('drac_custom_devices') || '{}');
-        const customDevs = Object.values(stored) as DispositivoZkTeco[];
-        if (customDevs.length > 0) {
-          const map = new Map<string, DispositivoZkTeco>();
-          map.set(defaultDev.id, defaultDev);
-          customDevs.forEach((d) => map.set(d.id, { ...(map.get(d.id) || {}), ...d }));
-          return Array.from(map.values());
-        }
-      } catch (_) {}
-    }
-    return [defaultDev];
-  });
-
-  const [rawPunches, setRawPunches] = useState<MarcacionRaw[]>(INITIAL_RAW_PUNCHES);
-  const [attendance, setAttendance] = useState<AsistenciaProcesada[]>(INITIAL_ATTENDANCE);
-  const [papeletas, setPapeletas] = useState<PapeletaSalida[]>(INITIAL_PAPELETAS);
-  const [papeletaAudits, setPapeletaAudits] = useState<PapeletaAudit[]>(INITIAL_PAPELETA_AUDITS);
-  const [vacaciones, setVacaciones] = useState<Vacacion[]>(INITIAL_VACACIONES);
-  const [encargaturas, setEncargaturas] = useState<Encargatura[]>(INITIAL_ENCARGATURAS);
-  const [auditLogs, setAuditLogs] = useState<AuditLog[]>(INITIAL_AUDIT_LOGS);
-  const [assignmentHistory, setAssignmentHistory] = useState<EmployeeAssignmentHistory[]>([]);
+  const clearProtectedDomainState = useCallback(() => {
+    setEmployees([]);
+    setDependencias([]);
+    setDireccionesOrganos([]);
+    setAreas([]);
+    setCargos([]);
+    setResponsables([]);
+    setTurnos([]);
+    setHorarios([]);
+    setDevices([]);
+    setRawPunches([]);
+    setAttendance([]);
+    setPapeletas([]);
+    setVacaciones([]);
+    setEncargaturas([]);
+    setAuditLogs([]);
+  }, []);
 
   // Hash-based routing listener
   useEffect(() => {
@@ -324,7 +126,6 @@ export const App: React.FC = () => {
     return () => window.removeEventListener('hashchange', handleHashChange);
   }, []);
 
-  // Update hash when activeView changes
   const handleSelectView = (viewId: string) => {
     setActiveView(viewId);
     if (VIEW_TO_HASH[viewId]) {
@@ -332,286 +133,298 @@ export const App: React.FC = () => {
     }
   };
 
-  const lastCloudSyncAtRef = useRef<number>(0);
-
-  // Sync data from server
-  const loadServerData = useCallback(async (forceCloudPull = false) => {
+  // Fetch all institutional data from central Express API (never direct PostgreSQL or Supabase)
+  const loadServerData = useCallback(async () => {
     try {
-      const sbCfg = getSavedSupabaseConfig();
-      const now = Date.now();
-      if (!isPlaceholderSupabaseUrl(sbCfg.url) && (forceCloudPull || now - lastCloudSyncAtRef.current > 8000)) {
-        lastCloudSyncAtRef.current = now;
-        await Promise.allSettled([
-          fetch(getApiUrl('/api/sync/outbox/flush'), { method: 'POST' }),
-          fetch(getApiUrl('/api/sync/pull'), { method: 'POST' }),
-        ]);
-      }
-
       // 1. Punches & Attendance
       const [punches, atts] = await Promise.all([
         attendanceService.getRawPunches().catch(() => []),
         attendanceService.getAttendanceRecords().catch(() => []),
       ]);
-      if (Array.isArray(punches)) setRawPunches(punches);
-      if (Array.isArray(atts)) setAttendance(atts);
+      if (Array.isArray(punches)) {
+        setRawPunches(deduplicatePunches(punches, []));
+      }
+      if (Array.isArray(atts)) {
+        setAttendance(atts);
+      }
 
       // 2. Employees
-      const resEmps = await fetch(getApiUrl('/api/employees')).then((r) => r.json()).catch(() => null);
-      if (resEmps?.success && Array.isArray(resEmps.data) && resEmps.data.length > 0) {
-        setEmployees((prev) => {
-          const map = new Map<string, Employee>();
-          INITIAL_EMPLOYEES.forEach((e) => map.set(e.dni, e));
-          prev.forEach((e) => map.set(e.dni, e));
-          resEmps.data.forEach((e: any) => {
-            const existing = map.get(e.dni);
-            const normFirst = normalizePersonName(e.first_name || '');
-            const normLast = normalizePersonName(e.last_name || '');
-            map.set(e.dni, {
-              ...(existing || {}),
-              id: e.id || `emp-${e.dni}`,
-              codigo_trabajador: e.codigo_trabajador || `DRAC-${e.dni}`,
-              dni: e.dni,
-              first_name: normFirst,
-              last_name: normLast,
-              apellido_paterno: normalizePersonName(e.apellido_paterno || existing?.apellido_paterno || ''),
-              apellido_materno: normalizePersonName(e.apellido_materno || existing?.apellido_materno || ''),
-              email: e.email || '',
-              phone: e.phone || '',
-              dependencia_id: e.dependencia_id || 'dep-01',
-              dependencia_name: normalizeInstitutionalName(e.dependencia_name || 'Sede Central - DRAC Cajamarca'),
-              direccion_organo_id: e.direccion_organo_id || '',
-              direccion_organo_name: normalizeInstitutionalName(e.direccion_organo_name || ''),
-              area_id: e.area_id || 'area-01',
-              area_name: normalizeInstitutionalName(e.area_name || ''),
-              subarea_id: e.subarea_id || existing?.subarea_id || '',
-              subarea_name: normalizeInstitutionalName(e.subarea_name || existing?.subarea_name || ''),
-              supervisor_id: e.supervisor_id || existing?.supervisor_id || '',
-              supervisor_name: normalizePersonName(e.supervisor_name || existing?.supervisor_name || ''),
-              cargo_id: e.cargo_id || existing?.cargo_id || '',
-              position: normalizeInstitutionalName(e.cargo || e.position || 'Servidor Público'),
-              regimen_laboral: (e.regimen_laboral as any) || 'D.L. 276',
-              condicion_laboral: (e.condicion_laboral || e.condicion || existing?.condicion_laboral || 'NOMBRADO') as any,
-              is_jefe_director: e.is_jefe_director !== undefined ? Boolean(e.is_jefe_director) : Boolean(existing?.is_jefe_director),
-              unidad_dirigida_id: e.unidad_dirigida_id || existing?.unidad_dirigida_id || '',
-              unidad_dirigida_name: e.unidad_dirigida_name || existing?.unidad_dirigida_name || '',
-              unidad_dirigida_type: e.unidad_dirigida_type || existing?.unidad_dirigida_type || '',
-              role: e.role || existing?.role || 'TRABAJADOR',
-              assigned_roles: Array.isArray(e.assigned_roles) && e.assigned_roles.length > 0 ? e.assigned_roles : (existing?.assigned_roles || ['TRABAJADOR']),
-              role_history: Array.isArray(e.role_history) ? e.role_history : (existing?.role_history || []),
-              has_system_access: e.has_system_access !== undefined ? e.has_system_access : true,
-              username: e.username || existing?.username || e.dni,
-              account_status: e.account_status || 'ACTIVE',
-              auth_method: e.auth_method || existing?.auth_method || 'PASSWORD',
-              primer_ingreso: e.primer_ingreso || existing?.primer_ingreso || 'PENDIENTE',
-              password_change_required: e.password_change_required ?? existing?.password_change_required ?? false,
-              password_hash: e.password_hash || existing?.password_hash || undefined,
-              password_salt: e.password_salt || existing?.password_salt || undefined,
-              active: e.active !== undefined ? e.active : true,
-              hire_date: e.hire_date || existing?.hire_date || '2026-01-01',
-              schedule_id: e.schedule_id || existing?.schedule_id || 'hor-01',
-              schedule_name: normalizeInstitutionalName(e.schedule_name || existing?.schedule_name || ''),
-              zkteco_pin: e.zkteco_pin !== undefined ? e.zkteco_pin : (existing?.zkteco_pin || e.dni),
-              biometric_user_id: e.biometric_user_id || existing?.biometric_user_id || e.zkteco_pin || e.dni,
-              biometric_sync_device_id: e.biometric_sync_device_id || existing?.biometric_sync_device_id,
-              biometric_sync_device_name: e.biometric_sync_device_name || existing?.biometric_sync_device_name,
-              biometric_sync_status: e.biometric_sync_status || existing?.biometric_sync_status,
-            });
-          });
-          return Array.from(map.values());
+      const resEmps = await apiFetch('/api/employees')
+        .then((r) => r.json())
+        .catch(() => null);
+      if (resEmps?.success && Array.isArray(resEmps.data)) {
+        const normalizedEmps: Employee[] = resEmps.data.map((e: any) => {
+          const primaryRole = normalizeRole(e.role || e.primary_role);
+          const assignedRoles = normalizeRoleList(e.assigned_roles || e.roles, primaryRole);
+          return {
+            id: e.id || `emp-${e.dni}`,
+            codigo_trabajador: e.codigo_trabajador || `DRAC-${e.dni}`,
+            dni: e.dni,
+            first_name: normalizePersonName(e.first_name || ''),
+            last_name: normalizePersonName(e.last_name || ''),
+            apellido_paterno: normalizePersonName(e.apellido_paterno || ''),
+            apellido_materno: normalizePersonName(e.apellido_materno || ''),
+            email: e.email || '',
+            phone: e.phone || '',
+            dependencia_id: e.dependencia_id || '',
+            dependencia_name: normalizeInstitutionalName(e.dependencia_name || ''),
+            direccion_organo_id: e.direccion_organo_id || '',
+            direccion_organo_name: normalizeInstitutionalName(e.direccion_organo_name || ''),
+            area_id: e.area_id || '',
+            area_name: normalizeInstitutionalName(e.area_name || ''),
+            subarea_id: e.subarea_id || '',
+            subarea_name: normalizeInstitutionalName(e.subarea_name || ''),
+            supervisor_id: e.supervisor_id || '',
+            supervisor_name: normalizePersonName(e.supervisor_name || ''),
+            cargo_id: e.cargo_id || '',
+            position: normalizeInstitutionalName(e.cargo || e.position || 'Servidor Público'),
+            regimen_laboral: e.regimen_laboral || 'D. LEG. 276',
+            condicion_laboral: e.condicion_laboral || e.condicion || 'NOMBRADO',
+            is_jefe_director: Boolean(e.is_jefe_director),
+            unidad_dirigida_id: e.unidad_dirigida_id || '',
+            unidad_dirigida_name: e.unidad_dirigida_name || '',
+            unidad_dirigida_type: e.unidad_dirigida_type || '',
+            role: primaryRole,
+            assigned_roles: assignedRoles,
+            role_history: Array.isArray(e.role_history) ? e.role_history : [],
+            has_system_access: e.has_system_access !== undefined ? Boolean(e.has_system_access) : true,
+            username: e.username || e.dni,
+            account_status: e.account_status || 'ACTIVE',
+            auth_method: e.auth_method || 'PASSWORD',
+            primer_ingreso: e.primer_ingreso || (e.password_change_required ? 'PENDIENTE' : 'COMPLETADO'),
+            password_change_required: Boolean(e.password_change_required),
+            active: e.active !== undefined ? Boolean(e.active) : true,
+            hire_date: e.hire_date || '',
+            schedule_id: e.schedule_id || '',
+            schedule_name: normalizeInstitutionalName(e.schedule_name || ''),
+            zkteco_pin: e.zkteco_pin !== undefined ? e.zkteco_pin : e.dni,
+            biometric_user_id: e.biometric_user_id || e.zkteco_pin || e.dni,
+            biometric_sync_device_id: e.biometric_sync_device_id,
+            biometric_sync_device_name: e.biometric_sync_device_name,
+            biometric_sync_status: e.biometric_sync_status,
+          };
         });
+        setEmployees(normalizedEmps);
       }
 
-      // 3. Dependencias
-      const resDeps = await fetch(getApiUrl('/api/dependencias')).then((r) => r.json()).catch(() => null);
-      if (resDeps?.success && Array.isArray(resDeps.data) && resDeps.data.length > 0) {
-        setDependencias(resDeps.data.map((d: any) => ({
-          ...d,
-          name: normalizeInstitutionalName(d.name),
-          address: normalizeText(d.address),
-        })));
+      // 3-12. Catalogs & workflows
+      const [
+        resDeps,
+        resDirs,
+        resAreas,
+        resCargos,
+        resResp,
+        resTurnos,
+        resHorarios,
+        resPapeletas,
+        resVacaciones,
+        resEncargaturas,
+      ] = await Promise.all([
+        apiFetch('/api/dependencias').then((r) => r.json()).catch(() => null),
+        apiFetch('/api/direcciones').then((r) => r.json()).catch(() => null),
+        apiFetch('/api/areas').then((r) => r.json()).catch(() => null),
+        apiFetch('/api/cargos').then((r) => r.json()).catch(() => null),
+        apiFetch('/api/responsables').then((r) => r.json()).catch(() => null),
+        apiFetch('/api/turnos').then((r) => r.json()).catch(() => null),
+        apiFetch('/api/horarios').then((r) => r.json()).catch(() => null),
+        apiFetch('/api/papeletas').then((r) => r.json()).catch(() => null),
+        apiFetch('/api/vacaciones').then((r) => r.json()).catch(() => null),
+        apiFetch('/api/encargaturas').then((r) => r.json()).catch(() => null),
+      ]);
+
+      if (resDeps?.success && Array.isArray(resDeps.data)) {
+        setDependencias(
+          resDeps.data.map((d: any) => ({
+            ...d,
+            name: normalizeInstitutionalName(d.name),
+            address: normalizeText(d.address),
+          }))
+        );
       }
 
-      // 4. Direcciones u Órganos
-      const resDirs = await fetch(getApiUrl('/api/direcciones')).then((r) => r.json()).catch(() => null);
-      if (resDirs?.success && Array.isArray(resDirs.data) && resDirs.data.length > 0) {
-        setDireccionesOrganos(resDirs.data.map((d: any) => ({
-          ...d,
-          name: normalizeInstitutionalName(d.name),
-          dependencia_name: normalizeInstitutionalName(d.dependencia_name),
-        })));
+      if (resDirs?.success && Array.isArray(resDirs.data)) {
+        setDireccionesOrganos(
+          resDirs.data.map((d: any) => ({
+            ...d,
+            name: normalizeInstitutionalName(d.name),
+            dependencia_name: normalizeInstitutionalName(d.dependencia_name),
+          }))
+        );
       }
 
-      // 5. Áreas u Oficinas
-      const resAreas = await fetch(getApiUrl('/api/areas')).then((r) => r.json()).catch(() => null);
-      if (resAreas?.success && Array.isArray(resAreas.data) && resAreas.data.length > 0) {
-        setAreas(resAreas.data.map((a: any) => ({
-          ...a,
-          name: normalizeInstitutionalName(a.name),
-          description: normalizeText(a.description),
-          dependencia_name: normalizeInstitutionalName(a.dependencia_name),
-          direccion_organo_name: normalizeInstitutionalName(a.direccion_organo_name),
-          parent_area_name: normalizeInstitutionalName(a.parent_area_name),
-        })));
+      if (resAreas?.success && Array.isArray(resAreas.data)) {
+        setAreas(
+          resAreas.data.map((a: any) => ({
+            ...a,
+            name: normalizeInstitutionalName(a.name),
+            description: normalizeText(a.description),
+            dependencia_name: normalizeInstitutionalName(a.dependencia_name),
+            direccion_organo_name: normalizeInstitutionalName(a.direccion_organo_name),
+            parent_area_name: normalizeInstitutionalName(a.parent_area_name),
+          }))
+        );
       }
 
-      // 6. Cargos
-      const resCargos = await fetch(getApiUrl('/api/cargos')).then((r) => r.json()).catch(() => null);
-      if (resCargos?.success && Array.isArray(resCargos.data) && resCargos.data.length > 0) {
-        setCargos(resCargos.data.map((c: any) => ({
-          ...c,
-          name: normalizeInstitutionalName(c.name),
-        })));
+      if (resCargos?.success && Array.isArray(resCargos.data)) {
+        setCargos(
+          resCargos.data.map((c: any) => ({
+            ...c,
+            name: normalizeInstitutionalName(c.name),
+          }))
+        );
       }
 
-      // 7. Responsables
-      const resResp = await fetch(getApiUrl('/api/responsables')).then((r) => r.json()).catch(() => null);
-      if (resResp?.success && Array.isArray(resResp.data) && resResp.data.length > 0) {
-        setResponsables(resResp.data.map((r: any) => ({
-          ...r,
-          employee_name: normalizePersonName(r.employee_name),
-          unit_name: normalizeInstitutionalName(r.unit_name),
-          title: normalizeInstitutionalName(r.title),
-        })));
+      if (resResp?.success && Array.isArray(resResp.data)) {
+        setResponsables(
+          resResp.data.map((r: any) => ({
+            ...r,
+            employee_name: normalizePersonName(r.employee_name),
+            unit_name: normalizeInstitutionalName(r.unit_name),
+            title: normalizeInstitutionalName(r.title),
+          }))
+        );
       }
 
-      // 8. Turnos Laborales
-      const resTurnos = await fetch(getApiUrl('/api/turnos')).then((r) => r.json()).catch(() => null);
       if (resTurnos?.success && Array.isArray(resTurnos.data)) {
-        setTurnos(resTurnos.data.map((t: any) => ({
-          ...t,
-          name: normalizeInstitutionalName(t.name),
-          description: normalizeText(t.description),
-        })));
+        setTurnos(
+          resTurnos.data.map((t: any) => ({
+            ...t,
+            name: normalizeInstitutionalName(t.name),
+            description: normalizeText(t.description),
+          }))
+        );
       }
 
-      // 9. Horarios Laborales
-      const resHorarios = await fetch(getApiUrl('/api/horarios')).then((r) => r.json()).catch(() => null);
       if (resHorarios?.success && Array.isArray(resHorarios.data)) {
-        setHorarios(resHorarios.data.map((h: any) => ({
-          ...h,
-          name: normalizeInstitutionalName(h.name),
-          turno1_name: normalizeInstitutionalName(h.turno1_name),
-          turno2_name: normalizeInstitutionalName(h.turno2_name),
-        })));
+        setHorarios(
+          resHorarios.data.map((h: any) => ({
+            ...h,
+            name: normalizeInstitutionalName(h.name),
+            turno1_name: normalizeInstitutionalName(h.turno1_name),
+            turno2_name: normalizeInstitutionalName(h.turno2_name),
+          }))
+        );
       }
 
-      // 10. Papeletas de Salida
-      const resPapeletas = await fetch(getApiUrl('/api/papeletas')).then((r) => r.json()).catch(() => null);
       if (resPapeletas?.success && Array.isArray(resPapeletas.data)) {
-        setPapeletas(resPapeletas.data.map((p: any) => ({
-          ...p,
-          employee_name: normalizePersonName(p.employee_name),
-          dependencia_name: normalizeInstitutionalName(p.dependencia_name),
-          direccion_organo_name: normalizeInstitutionalName(p.direccion_organo_name),
-          area_name: normalizeInstitutionalName(p.area_name),
-          supervisor_name: normalizePersonName(p.supervisor_name),
-          destino: normalizeText(p.destino),
-        })));
+        setPapeletas(
+          resPapeletas.data.map((p: any) => ({
+            ...p,
+            employee_name: normalizePersonName(p.employee_name),
+            dependencia_name: normalizeInstitutionalName(p.dependencia_name),
+            direccion_organo_name: normalizeInstitutionalName(p.direccion_organo_name),
+            area_name: normalizeInstitutionalName(p.area_name),
+            supervisor_name: normalizePersonName(p.supervisor_name),
+            destino: normalizeText(p.destino),
+          }))
+        );
       }
 
-      // 11. Vacaciones
-      const resVacaciones = await fetch(getApiUrl('/api/vacaciones')).then((r) => r.json()).catch(() => null);
       if (resVacaciones?.success && Array.isArray(resVacaciones.data)) {
-        setVacaciones(resVacaciones.data.map((v: any) => ({
-          ...v,
-          employee_name: normalizePersonName(v.employee_name),
-          dependencia_name: normalizeInstitutionalName(v.dependencia_name),
-          direccion_organo_name: normalizeInstitutionalName(v.direccion_organo_name),
-          area_name: normalizeInstitutionalName(v.area_name),
-          boss_approver_name: normalizePersonName(v.boss_approver_name),
-          hr_approver_name: normalizePersonName(v.hr_approver_name),
-        })));
+        setVacaciones(
+          resVacaciones.data.map((v: any) => ({
+            ...v,
+            employee_name: normalizePersonName(v.employee_name),
+            dependencia_name: normalizeInstitutionalName(v.dependencia_name),
+            direccion_organo_name: normalizeInstitutionalName(v.direccion_organo_name),
+            area_name: normalizeInstitutionalName(v.area_name),
+            boss_approver_name: normalizePersonName(v.boss_approver_name),
+            hr_approver_name: normalizePersonName(v.hr_approver_name),
+          }))
+        );
       }
 
-      // 12. Encargaturas
-      const resEncargaturas = await fetch(getApiUrl('/api/encargaturas')).then((r) => r.json()).catch(() => null);
       if (resEncargaturas?.success && Array.isArray(resEncargaturas.data)) {
-        setEncargaturas(resEncargaturas.data.map((e: any) => ({
-          ...e,
-          titular_name: normalizePersonName(e.titular_name),
-          encargado_name: normalizePersonName(e.encargado_name),
-          dependencia_name: normalizeInstitutionalName(e.dependencia_name),
-          direccion_organo_name: normalizeInstitutionalName(e.direccion_organo_name),
-          area_name: normalizeInstitutionalName(e.area_name),
-          cargo_name: normalizeInstitutionalName(e.cargo_name),
-        })));
+        setEncargaturas(
+          resEncargaturas.data.map((e: any) => ({
+            ...e,
+            titular_name: normalizePersonName(e.titular_name),
+            encargado_name: normalizePersonName(e.encargado_name),
+            dependencia_name: normalizeInstitutionalName(e.dependencia_name),
+            direccion_organo_name: normalizeInstitutionalName(e.direccion_organo_name),
+            area_name: normalizeInstitutionalName(e.area_name),
+            cargo_name: normalizeInstitutionalName(e.cargo_name),
+          }))
+        );
       }
 
-      // 13. Marcadores Biométricos
+      // 13. ZKTeco Devices
+      let loadedElectronDevs = false;
       if (typeof window !== 'undefined' && (window as any).electronAPI?.getDevices) {
         try {
           const electronDevs = await (window as any).electronAPI.getDevices();
           if (Array.isArray(electronDevs) && electronDevs.length > 0) {
             setDevices(electronDevs);
-            return;
+            loadedElectronDevs = true;
           }
-        } catch (_) {}
+        } catch {
+          // fallback to API
+        }
       }
 
-      const resDevs = await fetch(getApiUrl('/api/zkteco/devices')).then((r) => r.json()).catch(() => null);
-      if (resDevs?.success && Array.isArray(resDevs.data) && resDevs.data.length > 0) {
-        setDevices(resDevs.data);
-      } else if (typeof window !== 'undefined') {
-        try {
-          const stored = JSON.parse(localStorage.getItem('drac_custom_devices') || '{}');
-          const customDevs = Object.values(stored) as DispositivoZkTeco[];
-          if (customDevs.length > 0) {
-            setDevices((prev) => {
-              const map = new Map<string, DispositivoZkTeco>();
-              prev.forEach((d) => map.set(d.id, d));
-              customDevs.forEach((d) => map.set(d.id, { ...(map.get(d.id) || {}), ...d }));
-              return Array.from(map.values());
-            });
-          }
-        } catch (_) {}
+      if (!loadedElectronDevs) {
+        const resDevs = await apiFetch('/api/zkteco/devices')
+          .then((r) => r.json())
+          .catch(() => null);
+        if (resDevs?.success && Array.isArray(resDevs.data)) {
+          setDevices(resDevs.data);
+        }
       }
     } catch (err) {
       console.warn('[DRAC-CAJAMARCA] Error sincronizando con backend:', err);
     }
   }, []);
 
+  // Boot: fetch server health & recover active session via HttpOnly refresh cookie
   useEffect(() => {
-    let rtTimer: ReturnType<typeof setTimeout> | null = null;
-    let unsubscribeRealtime = () => {};
-
-    const attachRealtime = () => {
-      unsubscribeRealtime();
-      unsubscribeRealtime = subscribeToDracRealtime(() => {
-        if (rtTimer) clearTimeout(rtTimer);
-        rtTimer = setTimeout(() => {
-          loadServerData(true);
-        }, 600);
-      });
-    };
-
+    let active = true;
     (async () => {
-      await bootstrapSupabaseConfig();
-      attachRealtime();
-      await loadServerData(true);
+      const [health, sessionRes] = await Promise.all([
+        fetchServerHealth(),
+        restoreAuthSession(),
+      ]);
+      if (!active) return;
+      setServerHealth(health);
+      if (sessionRes.success && sessionRes.employee) {
+        setCurrentUser(sessionRes.employee);
+        setActiveRole(normalizeRole(sessionRes.employee.role));
+        if (sessionRes.requiresPasswordChange) {
+          setShowPasswordChangeModal(true);
+        }
+      }
+      setAuthChecking(false);
     })();
 
-    const onSbCfgChanged = () => {
-      attachRealtime();
-      loadServerData(true);
+    const handleAuthExpired = () => {
+      setCurrentUser(null);
+      setActiveRole('TRABAJADOR');
+      setShowProfileModal(false);
+      setShowPasswordChangeModal(false);
+      clearProtectedDomainState();
     };
-    window.addEventListener('drac:supabase-config-changed', onSbCfgChanged);
 
-    const interval = setInterval(() => loadServerData(false), 20000);
+    window.addEventListener('drac:auth-expired', handleAuthExpired);
     return () => {
-      clearInterval(interval);
-      if (rtTimer) clearTimeout(rtTimer);
-      window.removeEventListener('drac:supabase-config-changed', onSbCfgChanged);
-      unsubscribeRealtime();
+      active = false;
+      window.removeEventListener('drac:auth-expired', handleAuthExpired);
     };
-  }, [loadServerData]);
+  }, [clearProtectedDomainState]);
 
-  // Escuchar cambios globales y centralizados en la configuración del marcador biométrico
+  // Load domain data strictly when authenticated
+  useEffect(() => {
+    if (currentUser) {
+      loadServerData();
+    }
+  }, [currentUser?.id, loadServerData]);
+
+  // Listen to global biometric device configuration updates (IPC + local events)
   useEffect(() => {
     const handleDeviceUpdated = (updatedDev: DispositivoZkTeco) => {
       if (!updatedDev || !updatedDev.id) return;
-      console.log(`[DRAC-APP] Configuración global de marcador actualizada: ${updatedDev.name} (${updatedDev.ip_address}:${updatedDev.port}, Rev: v${updatedDev.config_version || 1})`);
       setDevices((prev) => {
-        const idx = prev.findIndex((d) => d.id === updatedDev.id || d.serial_number === updatedDev.serial_number);
+        const idx = prev.findIndex(
+          (d) => d.id === updatedDev.id || d.serial_number === updatedDev.serial_number
+        );
         if (idx >= 0) {
           const next = [...prev];
           next[idx] = { ...prev[idx], ...updatedDev };
@@ -621,90 +434,169 @@ export const App: React.FC = () => {
       });
     };
 
-    // 1. Electron IPC Push Event
     const electronAPI = typeof window !== 'undefined' ? (window as any).electronAPI : null;
     let cleanupIpc: (() => void) | undefined;
+    let cleanupCollectorPunches: (() => void) | undefined;
+    let cleanupCollectorStatus: (() => void) | undefined;
+
     if (electronAPI?.onDeviceConfigChanged) {
       cleanupIpc = electronAPI.onDeviceConfigChanged(handleDeviceUpdated);
     }
 
-    // 2. DOM CustomEvent para sincronización web inter-módulos
-    const domHandler = (e: any) => {
-      if (e.detail) handleDeviceUpdated(e.detail);
+    if (electronAPI?.onCollectorNewPunches) {
+      cleanupCollectorPunches = electronAPI.onCollectorNewPunches((incoming: MarcacionRaw[]) => {
+        if (Array.isArray(incoming) && incoming.length > 0) {
+          setRawPunches((prev) => deduplicatePunches(incoming, prev));
+        }
+      });
+    }
+
+    if (electronAPI?.onCollectorStatus) {
+      cleanupCollectorStatus = electronAPI.onCollectorStatus((statusSnap: any) => {
+        if (statusSnap && Array.isArray(statusSnap.devices)) {
+          setDevices((prev) =>
+            prev.map((d) => {
+              const matched = statusSnap.devices.find(
+                (sd: any) =>
+                  sd.id === d.id ||
+                  String(sd.serial_number || '').toUpperCase() === String(d.serial_number || '').toUpperCase()
+              );
+              if (!matched) return d;
+              return {
+                ...d,
+                status: matched.status === 'ONLINE' ? 'ONLINE' : matched.status === 'OFFLINE' ? 'OFFLINE' : d.status,
+                last_sync: matched.last_success_at || d.last_sync,
+              };
+            })
+          );
+        }
+      });
+    }
+
+    const domHandler = (e: Event) => {
+      const detail = (e as CustomEvent).detail;
+      if (detail) handleDeviceUpdated(detail);
     };
     window.addEventListener('drac:device-config-changed', domHandler);
 
     return () => {
       if (typeof cleanupIpc === 'function') cleanupIpc();
+      if (typeof cleanupCollectorPunches === 'function') cleanupCollectorPunches();
+      if (typeof cleanupCollectorStatus === 'function') cleanupCollectorStatus();
       window.removeEventListener('drac:device-config-changed', domHandler);
     };
   }, []);
 
   // Record institutional audit event
-  const handleRecordAudit = (action: string, details: string, empDni?: string, empName?: string) => {
-    const newLog: AuditLog = {
-      id: `audit-${Date.now()}-${Math.random().toString(36).substring(2, 6)}`,
-      user_id: currentUser?.id || 'sys',
-      user_name: empName || (currentUser ? `${currentUser.first_name} ${currentUser.last_name}` : 'Sistema'),
-      module: 'SISTEMA',
-      action,
-      affected_record_id: empDni || 'record-01',
-      details,
-      employee_dni: empDni || currentUser?.dni,
-      employee_name: empName || (currentUser ? `${currentUser.first_name} ${currentUser.last_name}` : 'Sistema'),
-      role: activeRole,
-      ip_address: '127.0.0.1',
-      timestamp: new Date().toISOString(),
-    };
-    setAuditLogs((prev) => [newLog, ...prev]);
-  };
+  const handleRecordAudit = useCallback(
+    (action: string, details: string, empDni?: string, empName?: string) => {
+      const newLog: AuditLog = {
+        id: `audit-${Date.now()}-${Math.random().toString(36).substring(2, 6)}`,
+        user_id: currentUser?.id || 'sys',
+        user_name:
+          empName ||
+          (currentUser ? `${currentUser.first_name} ${currentUser.last_name}` : 'Sistema'),
+        module: 'SISTEMA',
+        action,
+        affected_record_id: empDni || 'record-01',
+        details,
+        employee_dni: empDni || currentUser?.dni,
+        employee_name:
+          empName ||
+          (currentUser ? `${currentUser.first_name} ${currentUser.last_name}` : 'Sistema'),
+        role: activeRole,
+        ip_address: '127.0.0.1',
+        timestamp: new Date().toISOString(),
+      };
+      setAuditLogs((prev) => [newLog, ...prev]);
+    },
+    [currentUser, activeRole]
+  );
 
-  // Reset system data
-  const handleResetData = () => {
-    if (window.confirm('¿Está seguro de reiniciar los datos del sistema institucional? Se restablecerán las configuraciones oficiales de DRAC Cajamarca.')) {
-      localStorage.clear();
-      setEmployees(INITIAL_EMPLOYEES);
-      setCurrentUser(INITIAL_EMPLOYEES[0]);
-      setActiveRole('ADMIN_GENERAL');
-      setRawPunches(INITIAL_RAW_PUNCHES);
-      setAttendance(INITIAL_ATTENDANCE);
-      setPapeletas(INITIAL_PAPELETAS);
-      setVacaciones(INITIAL_VACACIONES);
-      setEncargaturas(INITIAL_ENCARGATURAS);
-      handleRecordAudit('SISTEMA_REINICIO', 'Se restablecieron los datos institucionales a sus valores base.');
-      loadServerData();
+  const handleLogout = useCallback(async () => {
+    if (currentUser) {
+      handleRecordAudit(
+        'LOGOUT',
+        'Cierre de sesión institucional',
+        currentUser.dni,
+        `${currentUser.first_name} ${currentUser.last_name}`
+      );
     }
-  };
+    await logoutUser();
+    setCurrentUser(null);
+    setActiveRole('TRABAJADOR');
+    setShowProfileModal(false);
+    setShowPasswordChangeModal(false);
+    clearProtectedDomainState();
+  }, [currentUser, handleRecordAudit, clearProtectedDomainState]);
+
+  const handleRealtimeEvent = useCallback(
+    (_event: RealtimeWsEvent) => {
+      if (realtimeDebounceRef.current) {
+        clearTimeout(realtimeDebounceRef.current);
+      }
+      realtimeDebounceRef.current = setTimeout(() => {
+        loadServerData();
+      }, 450);
+    },
+    [loadServerData]
+  );
+
+  const handleResyncPunches = useCallback((incoming: MarcacionRaw[]) => {
+    setRawPunches((prev) => deduplicatePunches(incoming, prev));
+  }, []);
+
+  useEffect(() => {
+    return () => {
+      if (realtimeDebounceRef.current) {
+        clearTimeout(realtimeDebounceRef.current);
+      }
+    };
+  }, []);
+
+  const realtime = useRealtime({
+    enabled: Boolean(currentUser),
+    onEvent: handleRealtimeEvent,
+    onResyncPunches: handleResyncPunches,
+    onSessionExpired: handleLogout,
+    pollIntervalMs: 20000,
+  });
 
   // Login handler
-  const handleLoginSuccess = (employee: Employee, selectedRole: RoleType, requiresPasswordChange: boolean) => {
+  const handleLoginSuccess = (
+    employee: Employee,
+    selectedRole: RoleType,
+    requiresPasswordChange: boolean
+  ) => {
+    const normalizedRole = normalizeRole(selectedRole);
     setCurrentUser(employee);
-    setActiveRole(selectedRole);
+    setActiveRole(normalizedRole);
     if (requiresPasswordChange) {
       setShowPasswordChangeModal(true);
     }
-    handleRecordAudit('LOGIN_EXITOSO', `Inicio de sesión exitoso como ${selectedRole}`, employee.dni, `${employee.first_name} ${employee.last_name}`);
-  };
-
-  const handleLogout = () => {
-    if (currentUser) {
-      handleRecordAudit('LOGOUT', 'Cierre de sesión institucional', currentUser.dni, `${currentUser.first_name} ${currentUser.last_name}`);
-    }
-    setCurrentUser(null);
-  };
-
-  // If user is completely logged out, render Login screen
-  if (!currentUser) {
-    return (
-      <LoginPage
-        employees={employees}
-        onLoginSuccess={handleLoginSuccess}
-        onRecordAudit={handleRecordAudit}
-      />
+    handleRecordAudit(
+      'LOGIN_EXITOSO',
+      `Inicio de sesión exitoso como ${normalizedRole}`,
+      employee.dni,
+      `${employee.first_name} ${employee.last_name}`
     );
-  }
+  };
 
-  // Derive report type from active view
+  // Refresh server state without destructive wipes or static fallbacks
+  const handleResetData = () => {
+    setShowResetConfirmModal(true);
+  };
+
+  const confirmServerResync = async () => {
+    setShowResetConfirmModal(false);
+    await Promise.all([loadServerData(), realtime.resyncNow()]);
+    handleRecordAudit(
+      'SISTEMA_RESINCRONIZACION',
+      'Se recargaron y resincronizaron todos los módulos desde el servidor central PostgreSQL.'
+    );
+  };
+
+  // Derive report type unconditionally (must stay above conditional early returns)
   const currentReportType = useMemo(() => {
     if (activeView === 'reports_tardiness') return 'TARDINESS';
     if (activeView === 'reports_absences') return 'ABSENCES';
@@ -714,6 +606,29 @@ export const App: React.FC = () => {
     if (activeView === 'reports_exits') return 'EXITS';
     return 'ATTENDANCE';
   }, [activeView]);
+
+  if (authChecking) {
+    return (
+      <div className="min-h-screen bg-[#07080A] text-slate-100 flex items-center justify-center p-6">
+        <div className="bg-[#0F1115] border border-slate-800 rounded-2xl p-6 max-w-sm w-full text-center space-y-3 shadow-2xl">
+          <div className="w-12 h-12 mx-auto rounded-xl bg-emerald-500/10 border border-emerald-500/30 flex items-center justify-center text-emerald-400">
+            <ShieldCheck className="w-6 h-6 animate-pulse" />
+          </div>
+          <h1 className="text-sm font-bold text-white">Sistema Institucional DRAC Cajamarca</h1>
+          <p className="text-xs text-slate-400">Verificando sesión segura en el servidor central...</p>
+        </div>
+      </div>
+    );
+  }
+
+  if (!currentUser) {
+    return (
+      <LoginPage
+        onLoginSuccess={handleLoginSuccess}
+        onRecordAudit={handleRecordAudit}
+      />
+    );
+  }
 
   return (
     <div className="min-h-screen bg-[#07080A] text-slate-100 flex flex-col font-sans">
@@ -728,6 +643,7 @@ export const App: React.FC = () => {
         onToggleSidebarMobile={() => setIsOpenMobile((prev) => !prev)}
         isSidebarCollapsed={isSidebarCollapsed}
         onToggleSidebarDesktop={() => setIsSidebarCollapsed((prev) => !prev)}
+        realtimeStatus={realtime.status}
       />
 
       <div className="flex-1 flex min-w-0">
@@ -749,6 +665,16 @@ export const App: React.FC = () => {
           } transition-all duration-200 overflow-y-auto min-h-[calc(100vh-65px)] p-4 sm:p-6 lg:p-8 bg-[#090A0D]`}
         >
           <div className="max-w-7xl mx-auto space-y-6 min-w-0">
+            {serverHealth?.devModeNoDb && (
+              <div className="px-4 py-3 rounded-xl bg-amber-950/50 border border-amber-500/40 text-amber-200 flex items-center gap-3 text-xs shadow-lg">
+                <AlertTriangle className="w-4 h-4 text-amber-400 shrink-0" />
+                <span>
+                  {serverHealth.devModeWarning ||
+                    'Modo desarrollo: sin PostgreSQL, los datos no se guardan de forma permanente'}
+                </span>
+              </div>
+            )}
+
             {/* VIEW ROUTER */}
             {activeView === 'dash_overview' && (
               <OperationalDashboard
@@ -788,7 +714,7 @@ export const App: React.FC = () => {
                     created_at: new Date().toISOString(),
                   };
                   setDependencias((prev) => [...prev, newDep]);
-                  await fetch(getApiUrl('/api/dependencias'), {
+                  await apiFetch('/api/dependencias', {
                     method: 'POST',
                     headers: { 'Content-Type': 'application/json' },
                     body: JSON.stringify(newDep),
@@ -802,7 +728,7 @@ export const App: React.FC = () => {
                     address: normalizeText(dep.address),
                   };
                   setDependencias((prev) => prev.map((d) => (d.id === normDep.id ? normDep : d)));
-                  await fetch(getApiUrl(`/api/dependencias/${normDep.id}`), {
+                  await apiFetch(`/api/dependencias/${normDep.id}`, {
                     method: 'PUT',
                     headers: { 'Content-Type': 'application/json' },
                     body: JSON.stringify(normDep),
@@ -812,7 +738,7 @@ export const App: React.FC = () => {
                 onDeleteDependencia={async (id) => {
                   const found = dependencias.find((d) => d.id === id);
                   setDependencias((prev) => prev.filter((d) => d.id !== id));
-                  await fetch(getApiUrl(`/api/dependencias/${id}`), { method: 'DELETE' }).catch(() => {});
+                  await apiFetch(`/api/dependencias/${id}`, { method: 'DELETE' }).catch(() => {});
                   if (found) handleRecordAudit('ELIMINAR_DEPENDENCIA', `Dependencia eliminada: ${found.name}`);
                 }}
                 onAddDireccionOrgano={async (dir) => {
@@ -824,7 +750,7 @@ export const App: React.FC = () => {
                     created_at: new Date().toISOString(),
                   };
                   setDireccionesOrganos((prev) => [...prev, newDir]);
-                  await fetch(getApiUrl('/api/direcciones'), {
+                  await apiFetch('/api/direcciones', {
                     method: 'POST',
                     headers: { 'Content-Type': 'application/json' },
                     body: JSON.stringify(newDir),
@@ -838,7 +764,7 @@ export const App: React.FC = () => {
                     dependencia_name: normalizeInstitutionalName(dir.dependencia_name),
                   };
                   setDireccionesOrganos((prev) => prev.map((d) => (d.id === normDir.id ? normDir : d)));
-                  await fetch(getApiUrl(`/api/direcciones/${normDir.id}`), {
+                  await apiFetch(`/api/direcciones/${normDir.id}`, {
                     method: 'PUT',
                     headers: { 'Content-Type': 'application/json' },
                     body: JSON.stringify(normDir),
@@ -848,7 +774,7 @@ export const App: React.FC = () => {
                 onDeleteDireccionOrgano={async (id) => {
                   const found = direccionesOrganos.find((d) => d.id === id);
                   setDireccionesOrganos((prev) => prev.filter((d) => d.id !== id));
-                  await fetch(getApiUrl(`/api/direcciones/${id}`), { method: 'DELETE' }).catch(() => {});
+                  await apiFetch(`/api/direcciones/${id}`, { method: 'DELETE' }).catch(() => {});
                   if (found) handleRecordAudit('ELIMINAR_DIRECCION', `Dirección/Órgano eliminado: ${found.name}`);
                 }}
                 onAddArea={async (area) => {
@@ -862,7 +788,7 @@ export const App: React.FC = () => {
                     created_at: new Date().toISOString(),
                   };
                   setAreas((prev) => [...prev, newArea]);
-                  await fetch(getApiUrl('/api/areas'), {
+                  await apiFetch('/api/areas', {
                     method: 'POST',
                     headers: { 'Content-Type': 'application/json' },
                     body: JSON.stringify(newArea),
@@ -878,7 +804,7 @@ export const App: React.FC = () => {
                     direccion_organo_name: normalizeInstitutionalName(area.direccion_organo_name),
                   };
                   setAreas((prev) => prev.map((a) => (a.id === normArea.id ? normArea : a)));
-                  await fetch(getApiUrl(`/api/areas/${normArea.id}`), {
+                  await apiFetch(`/api/areas/${normArea.id}`, {
                     method: 'PUT',
                     headers: { 'Content-Type': 'application/json' },
                     body: JSON.stringify(normArea),
@@ -888,7 +814,7 @@ export const App: React.FC = () => {
                 onDeleteArea={async (id) => {
                   const found = areas.find((a) => a.id === id);
                   setAreas((prev) => prev.filter((a) => a.id !== id));
-                  await fetch(getApiUrl(`/api/areas/${id}`), { method: 'DELETE' }).catch(() => {});
+                  await apiFetch(`/api/areas/${id}`, { method: 'DELETE' }).catch(() => {});
                   if (found) handleRecordAudit('ELIMINAR_AREA', `Área eliminada: ${found.name}`);
                 }}
                 onAddCargo={async (cargo) => {
@@ -898,7 +824,7 @@ export const App: React.FC = () => {
                     name: normalizeInstitutionalName(cargo.name),
                   };
                   setCargos((prev) => [...prev, newCargo]);
-                  await fetch(getApiUrl('/api/cargos'), {
+                  await apiFetch('/api/cargos', {
                     method: 'POST',
                     headers: { 'Content-Type': 'application/json' },
                     body: JSON.stringify(newCargo),
@@ -911,7 +837,7 @@ export const App: React.FC = () => {
                     name: normalizeInstitutionalName(cargo.name),
                   };
                   setCargos((prev) => prev.map((c) => (c.id === normCargo.id ? normCargo : c)));
-                  await fetch(getApiUrl(`/api/cargos/${normCargo.id}`), {
+                  await apiFetch(`/api/cargos/${normCargo.id}`, {
                     method: 'PUT',
                     headers: { 'Content-Type': 'application/json' },
                     body: JSON.stringify(normCargo),
@@ -921,13 +847,16 @@ export const App: React.FC = () => {
                 onDeleteCargo={async (id) => {
                   const found = cargos.find((c) => c.id === id);
                   setCargos((prev) => prev.filter((c) => c.id !== id));
-                  await fetch(getApiUrl(`/api/cargos/${id}`), { method: 'DELETE' }).catch(() => {});
+                  await apiFetch(`/api/cargos/${id}`, { method: 'DELETE' }).catch(() => {});
                   if (found) handleRecordAudit('ELIMINAR_CARGO', `Cargo eliminado: ${found.name}`);
                 }}
                 onAddEmployee={async (emp) => {
+                  const normRole = normalizeRole(emp.role);
                   const newEmp: Employee = {
                     ...emp,
                     id: `emp-${emp.dni || Date.now()}`,
+                    role: normRole,
+                    assigned_roles: normalizeRoleList(emp.assigned_roles, normRole),
                     first_name: normalizePersonName(emp.first_name),
                     last_name: normalizePersonName(emp.last_name),
                     apellido_paterno: normalizePersonName(emp.apellido_paterno),
@@ -946,16 +875,22 @@ export const App: React.FC = () => {
                     }
                     return [...prev, newEmp];
                   });
-                  await fetch(getApiUrl('/api/employees'), {
+                  await apiFetch('/api/employees', {
                     method: 'POST',
                     headers: { 'Content-Type': 'application/json' },
                     body: JSON.stringify(newEmp),
                   }).catch(() => {});
-                  handleRecordAudit('CREAR_EMPLEADO', `Registro de servidor: ${newEmp.first_name} ${newEmp.last_name} (DNI ${newEmp.dni})`);
+                  handleRecordAudit(
+                    'CREAR_EMPLEADO',
+                    `Registro de servidor: ${newEmp.first_name} ${newEmp.last_name} (DNI ${newEmp.dni})`
+                  );
                 }}
                 onEditEmployee={async (emp) => {
+                  const normRole = normalizeRole(emp.role);
                   const normEmp: Employee = {
                     ...emp,
+                    role: normRole,
+                    assigned_roles: normalizeRoleList(emp.assigned_roles, normRole),
                     first_name: normalizePersonName(emp.first_name),
                     last_name: normalizePersonName(emp.last_name),
                     apellido_paterno: normalizePersonName(emp.apellido_paterno),
@@ -965,21 +900,31 @@ export const App: React.FC = () => {
                     area_name: normalizeInstitutionalName(emp.area_name),
                     position: normalizeInstitutionalName(emp.position),
                   };
-                  setEmployees((prev) => prev.map((e) => (e.id === normEmp.id || e.dni === normEmp.dni ? normEmp : e)));
-                  if (currentUser?.id === normEmp.id || currentUser?.dni === normEmp.dni) setCurrentUser(normEmp);
-                  await fetch(getApiUrl(`/api/employees/${normEmp.id || normEmp.dni}`), {
+                  setEmployees((prev) =>
+                    prev.map((e) => (e.id === normEmp.id || e.dni === normEmp.dni ? normEmp : e))
+                  );
+                  if (currentUser.id === normEmp.id || currentUser.dni === normEmp.dni) {
+                    setCurrentUser(normEmp);
+                  }
+                  await apiFetch(`/api/employees/${normEmp.id || normEmp.dni}`, {
                     method: 'PUT',
                     headers: { 'Content-Type': 'application/json' },
                     body: JSON.stringify(normEmp),
                   }).catch(() => {});
-                  handleRecordAudit('EDITAR_EMPLEADO', `Actualización de servidor: ${normEmp.first_name} ${normEmp.last_name} (DNI ${normEmp.dni})`);
+                  handleRecordAudit(
+                    'EDITAR_EMPLEADO',
+                    `Actualización de servidor: ${normEmp.first_name} ${normEmp.last_name} (DNI ${normEmp.dni})`
+                  );
                 }}
                 onDeleteEmployee={async (id) => {
                   const found = employees.find((e) => e.id === id || e.dni === id);
                   setEmployees((prev) => prev.filter((e) => e.id !== id && e.dni !== id));
-                  await fetch(getApiUrl(`/api/employees/${id}`), { method: 'DELETE' }).catch(() => {});
+                  await apiFetch(`/api/employees/${id}`, { method: 'DELETE' }).catch(() => {});
                   if (found) {
-                    handleRecordAudit('ELIMINAR_EMPLEADO', `Baja de servidor: ${found.first_name} ${found.last_name} (DNI ${found.dni})`);
+                    handleRecordAudit(
+                      'ELIMINAR_EMPLEADO',
+                      `Baja de servidor: ${found.first_name} ${found.last_name} (DNI ${found.dni})`
+                    );
                   }
                 }}
               />
@@ -1031,7 +976,7 @@ export const App: React.FC = () => {
                 vacaciones={vacaciones}
                 employees={employees}
                 activeRole={activeRole}
-                activeUserDni={currentUser?.dni}
+                activeUserDni={currentUser.dni}
                 currentUser={currentUser}
                 encargaturas={encargaturas}
                 dependencias={dependencias}
@@ -1050,12 +995,15 @@ export const App: React.FC = () => {
                     created_at: new Date().toISOString(),
                   };
                   setVacaciones((prev) => [newV, ...prev]);
-                  await fetch(getApiUrl('/api/vacaciones'), {
+                  await apiFetch('/api/vacaciones', {
                     method: 'POST',
                     headers: { 'Content-Type': 'application/json' },
                     body: JSON.stringify(newV),
                   }).catch(() => {});
-                  handleRecordAudit('SOLICITAR_VACACION', `Solicitud de vacación registrada para servidor DNI ${newV.employee_dni} (${newV.dias_solicitados || newV.total_days || 0} días)`);
+                  handleRecordAudit(
+                    'SOLICITAR_VACACION',
+                    `Solicitud de vacación registrada para servidor DNI ${newV.employee_dni} (${newV.dias_solicitados || newV.total_days || 0} días)`
+                  );
                 }}
                 onEditVacation={async (v) => {
                   const normV: Vacacion = {
@@ -1066,7 +1014,7 @@ export const App: React.FC = () => {
                     area_name: normalizeInstitutionalName(v.area_name),
                   };
                   setVacaciones((prev) => prev.map((item) => (item.id === normV.id ? normV : item)));
-                  await fetch(getApiUrl(`/api/vacaciones/${normV.id}`), {
+                  await apiFetch(`/api/vacaciones/${normV.id}`, {
                     method: 'PUT',
                     headers: { 'Content-Type': 'application/json' },
                     body: JSON.stringify(normV),
@@ -1074,7 +1022,7 @@ export const App: React.FC = () => {
                 }}
                 onDeleteVacation={async (id) => {
                   setVacaciones((prev) => prev.filter((v) => v.id !== id));
-                  await fetch(getApiUrl(`/api/vacaciones/${id}`), { method: 'DELETE' }).catch(() => {});
+                  await apiFetch(`/api/vacaciones/${id}`, { method: 'DELETE' }).catch(() => {});
                 }}
                 onApproveBoss={async (id, bossData) => {
                   const updatedData = {
@@ -1085,12 +1033,15 @@ export const App: React.FC = () => {
                   setVacaciones((prev) =>
                     prev.map((v) => (v.id === id ? { ...v, ...updatedData } : v))
                   );
-                  await fetch(getApiUrl(`/api/vacaciones/${id}`), {
+                  await apiFetch(`/api/vacaciones/${id}`, {
                     method: 'PUT',
                     headers: { 'Content-Type': 'application/json' },
                     body: JSON.stringify(updatedData),
                   }).catch(() => {});
-                  handleRecordAudit('APROBAR_VACACION_JEFE', `VoBo de jefe otorgado a solicitud de vacación ${id}`);
+                  handleRecordAudit(
+                    'APROBAR_VACACION_JEFE',
+                    `VoBo de jefe otorgado a solicitud de vacación ${id}`
+                  );
                 }}
                 onApproveHR={async (id, hrData) => {
                   const updatedData = {
@@ -1101,12 +1052,15 @@ export const App: React.FC = () => {
                   setVacaciones((prev) =>
                     prev.map((v) => (v.id === id ? { ...v, ...updatedData } : v))
                   );
-                  await fetch(getApiUrl(`/api/vacaciones/${id}`), {
+                  await apiFetch(`/api/vacaciones/${id}`, {
                     method: 'PUT',
                     headers: { 'Content-Type': 'application/json' },
                     body: JSON.stringify(updatedData),
                   }).catch(() => {});
-                  handleRecordAudit('APROBAR_VACACION_RRHH', `Resolución aprobatoria de RRHH para vacación ${id}`);
+                  handleRecordAudit(
+                    'APROBAR_VACACION_RRHH',
+                    `Resolución aprobatoria de RRHH para vacación ${id}`
+                  );
                 }}
                 onRejectVacation={async (id, rejectData) => {
                   const updatedData = {
@@ -1116,7 +1070,7 @@ export const App: React.FC = () => {
                   setVacaciones((prev) =>
                     prev.map((v) => (v.id === id ? { ...v, ...updatedData } : v))
                   );
-                  await fetch(getApiUrl(`/api/vacaciones/${id}`), {
+                  await apiFetch(`/api/vacaciones/${id}`, {
                     method: 'PUT',
                     headers: { 'Content-Type': 'application/json' },
                     body: JSON.stringify(updatedData),
@@ -1133,7 +1087,7 @@ export const App: React.FC = () => {
                 papeletaAudits={papeletaAudits}
                 employees={employees}
                 activeRole={activeRole}
-                activeUserDni={currentUser?.dni || '10000001'}
+                activeUserDni={currentUser.dni || ''}
                 currentUser={currentUser}
                 encargaturas={encargaturas}
                 dependencias={dependencias}
@@ -1155,12 +1109,15 @@ export const App: React.FC = () => {
                     updated_at: new Date().toISOString(),
                   };
                   setPapeletas((prev) => [created, ...prev]);
-                  await fetch(getApiUrl('/api/papeletas'), {
+                  await apiFetch('/api/papeletas', {
                     method: 'POST',
                     headers: { 'Content-Type': 'application/json' },
                     body: JSON.stringify(created),
                   }).catch(() => {});
-                  handleRecordAudit('CREAR_PAPELETA', `Papeleta emitida: ${created.code} para ${created.employee_name}`);
+                  handleRecordAudit(
+                    'CREAR_PAPELETA',
+                    `Papeleta emitida: ${created.code} para ${created.employee_name}`
+                  );
                 }}
                 onUpdatePapeletaStatus={async (id, action, comment, salida, retorno, approverMeta) => {
                   const actStr = action as string;
@@ -1185,10 +1142,22 @@ export const App: React.FC = () => {
                         updated.status = 'RECHAZADA';
                       } else if (actStr === 'MARK_OUTING_REAL' || actStr === 'SALIDA_EFECTUADA') {
                         updated.status = 'SALIDA_EFECTUADA';
-                        updated.hora_real_salida = salida || new Date().toLocaleTimeString('es-PE', { hour: '2-digit', minute: '2-digit', hour12: false });
+                        updated.hora_real_salida =
+                          salida ||
+                          new Date().toLocaleTimeString('es-PE', {
+                            hour: '2-digit',
+                            minute: '2-digit',
+                            hour12: false,
+                          });
                       } else if (actStr === 'MARK_COMPLETED_REAL' || actStr === 'RETORNO_REGISTRADO') {
                         updated.status = 'RETORNO_REGISTRADO';
-                        updated.hora_real_retorno = retorno || new Date().toLocaleTimeString('es-PE', { hour: '2-digit', minute: '2-digit', hour12: false });
+                        updated.hora_real_retorno =
+                          retorno ||
+                          new Date().toLocaleTimeString('es-PE', {
+                            hour: '2-digit',
+                            minute: '2-digit',
+                            hour12: false,
+                          });
                       } else {
                         updated.status = action as PapeletaStatus;
                       }
@@ -1197,7 +1166,7 @@ export const App: React.FC = () => {
                     })
                   );
                   if (updatedItem) {
-                    await fetch(getApiUrl(`/api/papeletas/${id}`), {
+                    await apiFetch(`/api/papeletas/${id}`, {
                       method: 'PUT',
                       headers: { 'Content-Type': 'application/json' },
                       body: JSON.stringify(updatedItem),
@@ -1223,10 +1192,19 @@ export const App: React.FC = () => {
                 auditLogs={auditLogs}
                 employees={employees}
                 activeRole={activeRole}
-                subTab={activeView === 'admin_roles' ? 'ROLES' : activeView === 'admin_audit' ? 'AUDIT' : 'USERS'}
+                subTab={
+                  activeView === 'admin_roles'
+                    ? 'ROLES'
+                    : activeView === 'admin_audit'
+                    ? 'AUDIT'
+                    : 'USERS'
+                }
                 onEditEmployee={async (emp) => {
-                  const normEmp = {
+                  const normRole = normalizeRole(emp.role);
+                  const normEmp: Employee = {
                     ...emp,
+                    role: normRole,
+                    assigned_roles: normalizeRoleList(emp.assigned_roles, normRole),
                     first_name: normalizePersonName(emp.first_name),
                     last_name: normalizePersonName(emp.last_name),
                     apellido_paterno: normalizePersonName(emp.apellido_paterno),
@@ -1236,9 +1214,13 @@ export const App: React.FC = () => {
                     area_name: normalizeInstitutionalName(emp.area_name),
                     position: normalizeInstitutionalName(emp.position),
                   };
-                  setEmployees((prev) => prev.map((e) => (e.id === normEmp.id || e.dni === normEmp.dni ? normEmp : e)));
-                  if (currentUser?.id === normEmp.id || currentUser?.dni === normEmp.dni) setCurrentUser(normEmp);
-                  await fetch(`/api/employees/${normEmp.id || normEmp.dni}`, {
+                  setEmployees((prev) =>
+                    prev.map((e) => (e.id === normEmp.id || e.dni === normEmp.dni ? normEmp : e))
+                  );
+                  if (currentUser.id === normEmp.id || currentUser.dni === normEmp.dni) {
+                    setCurrentUser(normEmp);
+                  }
+                  await apiFetch(`/api/employees/${normEmp.id || normEmp.dni}`, {
                     method: 'PUT',
                     headers: { 'Content-Type': 'application/json' },
                     body: JSON.stringify(normEmp),
@@ -1259,6 +1241,52 @@ export const App: React.FC = () => {
         </main>
       </div>
 
+      {/* Confirmation Modal for Resyncing Institutional Data */}
+      {showResetConfirmModal && (
+        <div className="fixed inset-0 bg-black/80 backdrop-blur-sm z-50 flex items-center justify-center p-4">
+          <div className="bg-[#0F1115] border border-slate-800 rounded-2xl w-full max-w-md overflow-hidden shadow-2xl">
+            <div className="p-4 border-b border-slate-800 flex items-center justify-between bg-slate-900/40">
+              <div className="flex items-center gap-2 text-slate-100 font-bold text-sm">
+                <RefreshCw className="w-4 h-4 text-emerald-400" />
+                <span>Resincronizar Datos del Servidor</span>
+              </div>
+              <button
+                type="button"
+                onClick={() => setShowResetConfirmModal(false)}
+                className="text-slate-400 hover:text-white"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+            <div className="p-5 space-y-3 text-xs text-slate-300">
+              <p>
+                ¿Desea recargar y resincronizar todos los registros institucionales (marcaciones, asistencias, personal y papeletas) directamente desde el servidor central PostgreSQL?
+              </p>
+              <p className="text-slate-400">
+                Esta acción no elimina información registrada; actualiza la vista local con el estado oficial del servidor.
+              </p>
+            </div>
+            <div className="p-4 border-t border-slate-800 bg-slate-900/30 flex items-center justify-end gap-2">
+              <button
+                type="button"
+                onClick={() => setShowResetConfirmModal(false)}
+                className="px-4 py-2 bg-slate-800 hover:bg-slate-700 text-slate-300 text-xs font-semibold rounded-lg"
+              >
+                Cancelar
+              </button>
+              <button
+                type="button"
+                onClick={confirmServerResync}
+                className="px-4 py-2 bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-bold rounded-lg flex items-center gap-1.5"
+              >
+                <RefreshCw className="w-3.5 h-3.5" />
+                <span>Resincronizar Ahora</span>
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
       {/* Profile & Password Modals */}
       {showProfileModal && currentUser && (
         <UserProfileModal
@@ -1269,7 +1297,14 @@ export const App: React.FC = () => {
             setCurrentUser(updated);
             setEmployees((prev) => prev.map((e) => (e.id === updated.id ? updated : e)));
           }}
-          onRecordAudit={(act, det) => handleRecordAudit(act, det, currentUser.dni, `${currentUser.first_name} ${currentUser.last_name}`)}
+          onRecordAudit={(act, det) =>
+            handleRecordAudit(
+              act,
+              det,
+              currentUser.dni,
+              `${currentUser.first_name} ${currentUser.last_name}`
+            )
+          }
         />
       )}
 
@@ -1280,7 +1315,11 @@ export const App: React.FC = () => {
             setCurrentUser(updated);
             setEmployees((prev) => prev.map((e) => (e.id === updated.id ? updated : e)));
             setShowPasswordChangeModal(false);
-            handleRecordAudit('CAMBIO_PASSWORD_OBLIGATORIO', 'Cambio obligatorio de contraseña de primer ingreso completado.', updated.dni);
+            handleRecordAudit(
+              'CAMBIO_PASSWORD_OBLIGATORIO',
+              'Cambio obligatorio de contraseña de primer ingreso completado.',
+              updated.dni
+            );
           }}
           onCancelLogout={handleLogout}
         />

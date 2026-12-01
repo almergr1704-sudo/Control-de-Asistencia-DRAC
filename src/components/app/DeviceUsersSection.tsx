@@ -15,7 +15,8 @@ import {
   MarcacionRaw,
   ResponsableDesignation,
 } from '../../types';
-import { getApiUrl } from '../../utils/apiConfig';
+import { apiFetch } from '../../lib/apiClient';
+import { normalizeRole } from '../../utils/roleUtils';
 import { normalizePersonName } from '../../utils/nameUtils';
 import {
   classifyDeviceUserBinding,
@@ -67,15 +68,16 @@ interface DeviceUsersSectionProps {
 }
 
 const LINK_ALLOWED_ROLES = [
-  'ADMIN_GENERAL',
-  'HR_ADMIN',
+  'SUPER_ADMIN',
+  'ADMINISTRADOR_SISTEMA',
+  'DIRECTOR_DEPENDENCIA',
   'JEFE_RRHH',
+  'RRHH',
+  'JEFE_AREA',
   'CONTROL_ASISTENCIA',
-  'SUPERVISOR',
-  'DIRECTOR_GENERAL',
 ];
 
-const CLOCK_WRITE_ADMIN_ROLES = ['ADMIN_GENERAL', 'HR_ADMIN', 'CONTROL_ASISTENCIA'];
+const CLOCK_WRITE_ADMIN_ROLES = ['SUPER_ADMIN', 'ADMINISTRADOR_SISTEMA', 'JEFE_RRHH', 'RRHH', 'CONTROL_ASISTENCIA'];
 
 const LINK_STATUS_META: Record<
   DeviceUserLinkStatus,
@@ -250,7 +252,7 @@ export const DeviceUsersSection: React.FC<DeviceUsersSectionProps> = ({
           const res = await electronAPI.getBioTimeConfig();
           applyBt(res?.config || res);
         } else {
-          const res = await fetch(getApiUrl('/api/zkteco/biotime/config'));
+          const res = await apiFetch('/api/zkteco/biotime/config');
           const data = await res.json();
           if (data?.config) applyBt(data.config);
         }
@@ -286,8 +288,16 @@ export const DeviceUsersSection: React.FC<DeviceUsersSectionProps> = ({
   const [savePinToWorker, setSavePinToWorker] = useState<boolean>(true);
   const [applyRetroactivePunches, setApplyRetroactivePunches] = useState<boolean>(true);
   const [confirmPinChange, setConfirmPinChange] = useState<boolean>(false);
+  const [effectiveFromDate, setEffectiveFromDate] = useState<string>('');
   const [isSavingLink, setIsSavingLink] = useState<boolean>(false);
   const [linkModalError, setLinkModalError] = useState<string | null>(null);
+
+  const [showMigrateModal, setShowMigrateModal] = useState<boolean>(false);
+  const [migrateSourceSn, setMigrateSourceSn] = useState<string>('');
+  const [migrateTargetSn, setMigrateTargetSn] = useState<string>('');
+  const [migrateEffectiveFrom, setMigrateEffectiveFrom] = useState<string>(() => new Date().toISOString().slice(0, 10));
+  const [isMigratingBindings, setIsMigratingBindings] = useState<boolean>(false);
+  const [migrateNotice, setMigrateNotice] = useState<{ type: 'success' | 'error'; text: string } | null>(null);
 
   const [historyUser, setHistoryUser] = useState<BiometricDeviceUser | null>(null);
   const [detailUser, setDetailUser] = useState<BiometricDeviceUser | null>(null);
@@ -299,11 +309,11 @@ export const DeviceUsersSection: React.FC<DeviceUsersSectionProps> = ({
   const [clockNameError, setClockNameError] = useState<string | null>(null);
 
   const canLinkUsers = useMemo(
-    () => !activeRole || LINK_ALLOWED_ROLES.includes(String(activeRole).toUpperCase()),
+    () => Boolean(activeRole) && LINK_ALLOWED_ROLES.includes(normalizeRole(activeRole)),
     [activeRole]
   );
   const canEditClockName = useMemo(
-    () => CLOCK_WRITE_ADMIN_ROLES.includes(String(activeRole || '').toUpperCase()),
+    () => CLOCK_WRITE_ADMIN_ROLES.includes(normalizeRole(activeRole)),
     [activeRole]
   );
 
@@ -359,7 +369,7 @@ export const DeviceUsersSection: React.FC<DeviceUsersSectionProps> = ({
     }
 
     try {
-      const res = await fetch(getApiUrl('/api/zkteco/device-users'));
+      const res = await apiFetch('/api/zkteco/device-users');
       if (res.ok) {
         const data = await res.json();
         if (data.success) {
@@ -563,7 +573,7 @@ export const DeviceUsersSection: React.FC<DeviceUsersSectionProps> = ({
       }
 
       try {
-        await fetch(getApiUrl('/api/zkteco/device-users/sync-store'), {
+        await apiFetch('/api/zkteco/device-users/sync-store', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({
@@ -595,11 +605,11 @@ export const DeviceUsersSection: React.FC<DeviceUsersSectionProps> = ({
 
     // 2. Modo Web / Backend Express
     try {
-      const res = await fetch(getApiUrl('/api/zkteco/device-users/query'), {
+      const res = await apiFetch('/api/zkteco/device-users/query', {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
-          'x-user-role': activeRole || 'ADMIN_GENERAL',
+          'x-user-role': normalizeRole(activeRole),
           'x-user-name': 'Administrador DRAC',
         },
         body: JSON.stringify({
@@ -860,16 +870,17 @@ export const DeviceUsersSection: React.FC<DeviceUsersSectionProps> = ({
       save_pin_to_employee: savePinToWorker,
       apply_to_historical_punches: applyRetroactivePunches,
       confirm_pin_change: shouldConfirmPin,
-      user_role: activeRole || 'ADMIN_GENERAL',
+      effective_from: effectiveFromDate ? `${effectiveFromDate}T00:00:00-05:00` : undefined,
+      user_role: normalizeRole(activeRole),
       user_name: 'Administrador DRAC',
     };
 
     try {
-      const res = await fetch(getApiUrl('/api/zkteco/device-users/link'), {
+      const res = await apiFetch('/api/zkteco/device-users/link', {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
-          'x-user-role': activeRole || 'ADMIN_GENERAL',
+          'x-user-role': normalizeRole(activeRole),
           'x-user-name': 'Administrador DRAC',
         },
         body: JSON.stringify(payload),
@@ -1022,11 +1033,11 @@ export const DeviceUsersSection: React.FC<DeviceUsersSectionProps> = ({
     if (!manageUser) return { error: 'No hay un usuario de reloj seleccionado.' };
 
     try {
-      const empRes = await fetch(getApiUrl('/api/employees'), {
+      const empRes = await apiFetch('/api/employees', {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
-          'x-user-role': activeRole || 'ADMIN_GENERAL',
+          'x-user-role': normalizeRole(activeRole),
         },
         body: JSON.stringify({
           ...empData,
@@ -1055,11 +1066,11 @@ export const DeviceUsersSection: React.FC<DeviceUsersSectionProps> = ({
       const createdEmp: Employee = empJson.data;
 
       // Vincular inmediatamente el usuario del reloj con el trabajador recién creado (link_type: REGISTRADO)
-      const linkRes = await fetch(getApiUrl('/api/zkteco/device-users/link'), {
+      const linkRes = await apiFetch('/api/zkteco/device-users/link', {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
-          'x-user-role': activeRole || 'ADMIN_GENERAL',
+          'x-user-role': normalizeRole(activeRole),
           'x-user-name': 'Administrador DRAC',
         },
         body: JSON.stringify({
@@ -1070,7 +1081,7 @@ export const DeviceUsersSection: React.FC<DeviceUsersSectionProps> = ({
           save_pin_to_employee: true,
           apply_to_historical_punches: true,
           confirm_pin_change: true,
-          user_role: activeRole || 'ADMIN_GENERAL',
+          user_role: normalizeRole(activeRole),
           user_name: 'Administrador DRAC',
         }),
       });
@@ -1194,11 +1205,11 @@ export const DeviceUsersSection: React.FC<DeviceUsersSectionProps> = ({
     }
 
     try {
-      const res = await fetch(getApiUrl(`/api/zkteco/device-users/${encodeURIComponent(clockNameUser.id)}/clock-name`), {
+      const res = await apiFetch(`/api/zkteco/device-users/${encodeURIComponent(clockNameUser.id)}/clock-name`, {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
-          'x-user-role': activeRole || 'ADMIN_GENERAL',
+          'x-user-role': normalizeRole(activeRole),
           'x-user-name': 'Administrador DRAC',
         },
         body: JSON.stringify({ clock_name: trimmed }),
@@ -1256,6 +1267,45 @@ export const DeviceUsersSection: React.FC<DeviceUsersSectionProps> = ({
     XLSX.writeFile(wb, `DRAC_Usuarios_Relojes_ZKTeco_${viewTab}_${new Date().toISOString().slice(0, 10)}.xlsx`);
   };
 
+  const handleConfirmMigrateBindings = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!migrateSourceSn || !migrateTargetSn || migrateSourceSn === migrateTargetSn) {
+      setMigrateNotice({ type: 'error', text: 'Seleccione dispositivos origen y destino distintos.' });
+      return;
+    }
+    setIsMigratingBindings(true);
+    setMigrateNotice(null);
+    try {
+      const targetDev = devices.find((d) => d.serial_number === migrateTargetSn);
+      const res = await apiFetch('/api/zkteco/devices/migrate-bindings', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'x-user-role': normalizeRole(activeRole),
+        },
+        body: JSON.stringify({
+          source_device_sn: migrateSourceSn,
+          target_device_sn: migrateTargetSn,
+          target_device_id: targetDev?.id,
+          target_device_name: targetDev?.name,
+          effective_from: migrateEffectiveFrom ? `${migrateEffectiveFrom}T00:00:00-05:00` : undefined,
+        }),
+      });
+      const json = await res.json().catch(() => null);
+      if (!res.ok || !json?.success) {
+        setMigrateNotice({ type: 'error', text: json?.message || 'Error al migrar vínculos entre relojes.' });
+      } else {
+        setMigrateNotice({ type: 'success', text: json.message || 'Vínculos migrados correctamente.' });
+        await loadStore();
+        onRefreshAll?.();
+      }
+    } catch (err: any) {
+      setMigrateNotice({ type: 'error', text: err?.message || 'Error de red migrando vínculos.' });
+    } finally {
+      setIsMigratingBindings(false);
+    }
+  };
+
   const userHistoryForModal = useMemo(() => {
     if (!historyUser) return [];
     return historyLogs.filter(
@@ -1299,6 +1349,20 @@ export const DeviceUsersSection: React.FC<DeviceUsersSectionProps> = ({
             >
               <History className="w-3.5 h-3.5 text-sky-400" />
               <span>Consultas ({syncRuns.length})</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => {
+                setMigrateNotice(null);
+                setMigrateSourceSn(devices[0]?.serial_number || '');
+                setMigrateTargetSn(devices[1]?.serial_number || '');
+                setShowMigrateModal(true);
+              }}
+              className="px-3 py-2 bg-[#060709] hover:bg-slate-900 text-cyan-300 border border-slate-800 rounded-lg text-xs font-semibold flex items-center gap-1.5 whitespace-nowrap shrink-0 transition-colors"
+            >
+              <ArrowRightLeft className="w-3.5 h-3.5" />
+              <span>Migrar Vínculos</span>
             </button>
 
             <button
@@ -1802,6 +1866,12 @@ export const DeviceUsersSection: React.FC<DeviceUsersSectionProps> = ({
                           >
                             {statusMeta.label}
                           </span>
+                          {(u.vigente_desde || u.vigente_hasta) && (
+                            <div className="text-[10px] font-mono text-slate-400 mt-1 space-y-0.5">
+                              {u.vigente_desde && <div>Desde: {String(u.vigente_desde).slice(0, 10)}</div>}
+                              <div>{u.vigente_hasta ? `Hasta: ${String(u.vigente_hasta).slice(0, 10)}` : 'Vigente'}</div>
+                            </div>
+                          )}
                         </td>
                         <td className="py-3 px-3 text-right whitespace-nowrap">
                           <div className="inline-flex items-center gap-1.5">
@@ -2424,15 +2494,28 @@ export const DeviceUsersSection: React.FC<DeviceUsersSectionProps> = ({
                       </label>
                     </div>
 
-                    <div>
-                      <label className="text-[11px] font-semibold text-slate-400 block mb-1">Observaciones Administrativas</label>
-                      <textarea
-                        rows={2}
-                        value={linkObservation}
-                        onChange={(e) => setLinkObservation(e.target.value)}
-                        placeholder="Motivo de vinculación, corrección o aclaración..."
-                        className="w-full px-3 py-2 bg-[#090A0D] border border-slate-800 rounded-lg text-white text-xs focus:outline-none focus:border-indigo-500"
-                      />
+                    <div className="space-y-3">
+                      <div>
+                        <label className="text-[11px] font-semibold text-slate-400 block mb-1">
+                          Fecha de vigencia inicial (Lima) — preserva historial previo
+                        </label>
+                        <input
+                          type="date"
+                          value={effectiveFromDate}
+                          onChange={(e) => setEffectiveFromDate(e.target.value)}
+                          className="w-full px-3 py-2 bg-[#090A0D] border border-slate-800 rounded-lg text-white font-mono text-xs focus:outline-none focus:border-indigo-500"
+                        />
+                      </div>
+                      <div>
+                        <label className="text-[11px] font-semibold text-slate-400 block mb-1">Observaciones Administrativas</label>
+                        <textarea
+                          rows={2}
+                          value={linkObservation}
+                          onChange={(e) => setLinkObservation(e.target.value)}
+                          placeholder="Motivo de vinculación, corrección o aclaración..."
+                          className="w-full px-3 py-2 bg-[#090A0D] border border-slate-800 rounded-lg text-white text-xs focus:outline-none focus:border-indigo-500"
+                        />
+                      </div>
                     </div>
                   </div>
                 </div>
@@ -2752,6 +2835,103 @@ export const DeviceUsersSection: React.FC<DeviceUsersSectionProps> = ({
               )}
             </div>
           </div>
+        </div>
+      )}
+
+      {/* MODAL: MIGRAR VÍNCULOS POR REEMPLAZO DE RELOJ */}
+      {showMigrateModal && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/80 p-4">
+          <form
+            onSubmit={handleConfirmMigrateBindings}
+            className="bg-[#0F1115] border border-slate-800 rounded-xl w-full max-w-lg shadow-2xl overflow-hidden"
+          >
+            <div className="px-5 py-4 border-b border-slate-800 flex items-center justify-between bg-[#090A0D]">
+              <div className="flex items-center gap-2">
+                <ArrowRightLeft className="w-4 h-4 text-cyan-400" />
+                <h3 className="text-sm font-bold text-white">Migrar Vínculos por Reemplazo de Reloj</h3>
+              </div>
+              <button type="button" onClick={() => setShowMigrateModal(false)} className="text-slate-400 hover:text-white">
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+
+            <div className="p-5 space-y-4 text-xs">
+              <p className="text-slate-300 leading-relaxed">
+                Copia los vínculos activos <strong className="text-white">PIN → Trabajador</strong> hacia el reloj de reemplazo manteniendo intacto el historial del equipo anterior.
+              </p>
+
+              {migrateNotice && (
+                <div
+                  className={`p-3 rounded-lg border ${
+                    migrateNotice.type === 'success'
+                      ? 'bg-emerald-950/50 border-emerald-700 text-emerald-200'
+                      : 'bg-rose-950/50 border-rose-700 text-rose-200'
+                  }`}
+                >
+                  {migrateNotice.text}
+                </div>
+              )}
+
+              <div className="space-y-1.5">
+                <label className="text-slate-300 font-semibold block">Reloj Origen (histórico)</label>
+                <select
+                  value={migrateSourceSn}
+                  onChange={(e) => setMigrateSourceSn(e.target.value)}
+                  className="w-full px-3 py-2 bg-[#090A0D] border border-slate-800 rounded-lg text-white font-mono"
+                >
+                  <option value="">Seleccione reloj origen...</option>
+                  {devices.map((d) => (
+                    <option key={d.id} value={d.serial_number}>
+                      {d.name} ({d.serial_number})
+                    </option>
+                  ))}
+                </select>
+              </div>
+
+              <div className="space-y-1.5">
+                <label className="text-slate-300 font-semibold block">Reloj Destino (reemplazo)</label>
+                <select
+                  value={migrateTargetSn}
+                  onChange={(e) => setMigrateTargetSn(e.target.value)}
+                  className="w-full px-3 py-2 bg-[#090A0D] border border-slate-800 rounded-lg text-white font-mono"
+                >
+                  <option value="">Seleccione reloj destino...</option>
+                  {devices.map((d) => (
+                    <option key={d.id} value={d.serial_number}>
+                      {d.name} ({d.serial_number})
+                    </option>
+                  ))}
+                </select>
+              </div>
+
+              <div className="space-y-1.5">
+                <label className="text-slate-300 font-semibold block">Vigente desde (Lima)</label>
+                <input
+                  type="date"
+                  value={migrateEffectiveFrom}
+                  onChange={(e) => setMigrateEffectiveFrom(e.target.value)}
+                  className="w-full px-3 py-2 bg-[#090A0D] border border-slate-800 rounded-lg text-white font-mono"
+                />
+              </div>
+            </div>
+
+            <div className="px-5 py-3.5 border-t border-slate-800 bg-[#090A0D] flex justify-end gap-2">
+              <button
+                type="button"
+                onClick={() => setShowMigrateModal(false)}
+                className="px-4 py-2 bg-slate-800 hover:bg-slate-700 text-slate-300 rounded-lg text-xs font-semibold"
+              >
+                Cerrar
+              </button>
+              <button
+                type="submit"
+                disabled={isMigratingBindings || !migrateSourceSn || !migrateTargetSn}
+                className="px-4 py-2 bg-cyan-600 hover:bg-cyan-500 disabled:opacity-50 text-white rounded-lg text-xs font-bold"
+              >
+                {isMigratingBindings ? 'Migrando...' : 'Migrar Vínculos'}
+              </button>
+            </div>
+          </form>
         </div>
       )}
     </div>

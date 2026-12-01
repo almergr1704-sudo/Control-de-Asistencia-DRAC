@@ -1,12 +1,14 @@
 import React, { useState, useEffect, useMemo } from 'react';
 import {
+  AdmsRejectedEvent,
   DispositivoZkTeco,
   MarcacionRaw,
   PushDashboardSummary,
   PushReceptionLog,
   Employee,
 } from '../../types';
-import { getApiUrl } from '../../utils/apiConfig';
+import { apiFetch } from '../../lib/apiClient';
+import { normalizeRole } from '../../utils/roleUtils';
 import {
   Server,
   Activity,
@@ -58,8 +60,9 @@ export const AdmsPushSection: React.FC<AdmsPushSectionProps> = ({
   const [pushSummary, setPushSummary] = useState<PushDashboardSummary | null>(null);
   const [isLoadingSummary, setIsLoadingSummary] = useState(false);
 
-  // Push Logs State
+  // Push Logs & Rejected Events State
   const [pushLogs, setPushLogs] = useState<PushReceptionLog[]>([]);
+  const [rejectedEvents, setRejectedEvents] = useState<AdmsRejectedEvent[]>([]);
   const [isLoadingLogs, setIsLoadingLogs] = useState(false);
   const [logFilterSerial, setLogFilterSerial] = useState('ALL');
   const [logFilterStatus, setLogFilterStatus] = useState('ALL');
@@ -78,14 +81,16 @@ export const AdmsPushSection: React.FC<AdmsPushSectionProps> = ({
   const [toastMessage, setToastMessage] = useState<string | null>(null);
 
   const canManage = useMemo(() => {
+    const norm = normalizeRole(activeRole);
     return [
-      'ADMIN_GENERAL',
-      'HR_ADMIN',
+      'SUPER_ADMIN',
+      'ADMINISTRADOR_SISTEMA',
       'JEFE_RRHH',
+      'RRHH',
       'CONTROL_ASISTENCIA',
-      'SUPERVISOR',
-      'DIRECTOR_GENERAL',
-    ].includes(activeRole);
+      'JEFE_AREA',
+      'DIRECTOR_DEPENDENCIA',
+    ].includes(norm);
   }, [activeRole]);
 
   const showToast = (msg: string) => {
@@ -104,7 +109,7 @@ export const AdmsPushSection: React.FC<AdmsPushSectionProps> = ({
   const fetchPushStatus = async () => {
     setIsLoadingSummary(true);
     try {
-      const res = await fetch(getApiUrl('/api/zkteco/push-status'));
+      const res = await apiFetch('/api/zkteco/push-status');
       const data = await res.json();
       if (data.success) {
         setPushSummary(data);
@@ -116,14 +121,21 @@ export const AdmsPushSection: React.FC<AdmsPushSectionProps> = ({
     }
   };
 
-  // Load push logs from server
+  // Load push logs & rejected ADMS events from server
   const fetchPushLogs = async () => {
     setIsLoadingLogs(true);
     try {
-      const res = await fetch(getApiUrl('/api/zkteco/push-logs'));
-      const data = await res.json();
-      if (data.success) {
+      const [logsRes, rejectedRes] = await Promise.all([
+        apiFetch('/api/zkteco/push-logs'),
+        apiFetch('/api/adms/rejected-events?limit=50'),
+      ]);
+      const data = await logsRes.json().catch(() => null);
+      if (data?.success) {
         setPushLogs(data.data || []);
+      }
+      const rejData = await rejectedRes.json().catch(() => null);
+      if (rejData?.success) {
+        setRejectedEvents(rejData.data || []);
       }
     } catch (err) {
       console.warn('Error fetching push logs:', err);
@@ -136,7 +148,7 @@ export const AdmsPushSection: React.FC<AdmsPushSectionProps> = ({
   const runPipelineDiagnostic = async (devId: string) => {
     setIsDiagnosing(true);
     try {
-      const res = await fetch(getApiUrl('/api/zkteco/diagnose-pipeline'), {
+      const res = await apiFetch('/api/zkteco/diagnose-pipeline', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ deviceId: devId }),
@@ -156,9 +168,8 @@ export const AdmsPushSection: React.FC<AdmsPushSectionProps> = ({
 
   // Clear audit logs
   const handleClearLogs = async () => {
-    if (!window.confirm('¿Está seguro de limpiar los logs de auditoría PUSH?')) return;
     try {
-      await fetch(getApiUrl('/api/zkteco/push-logs/clear'), { method: 'POST' });
+      await apiFetch('/api/zkteco/push-logs/clear', { method: 'POST' });
       setPushLogs([]);
       showToast('✓ Logs de auditoría PUSH limpiados.');
     } catch (err) {
@@ -604,6 +615,65 @@ export const AdmsPushSection: React.FC<AdmsPushSectionProps> = ({
               onPageChange={setLogsCurrentPage}
               onPageSizeChange={setLogsPageSize}
             />
+          </div>
+        )}
+      </div>
+
+      {/* Rejected ADMS Events Security Log */}
+      <div className="bg-[#090A0D] border border-slate-800 rounded-xl p-5 space-y-4">
+        <div className="flex items-center justify-between flex-wrap gap-3">
+          <div className="flex items-center gap-2">
+            <Lock className="w-4 h-4 text-rose-400" />
+            <div>
+              <h3 className="text-sm font-bold text-white">Auditoría de Seguridad ADMS — Eventos Rechazados</h3>
+              <p className="text-xs text-slate-400">
+                Intentos rechazados por serial no autorizado, dispositivo deshabilitado, IP fuera de lista blanca, límite de tasa o payload malformado.
+              </p>
+            </div>
+          </div>
+          <span className="px-2.5 py-1 rounded-full text-[11px] font-mono bg-rose-950/50 border border-rose-800/60 text-rose-300">
+            {rejectedEvents.length} eventos registrados
+          </span>
+        </div>
+
+        {rejectedEvents.length === 0 ? (
+          <div className="p-6 border border-dashed border-slate-800 rounded-lg text-center text-xs text-slate-500">
+            No se registran rechazos ADMS recientes. Todos los equipos remitentes cumplen la política de acceso.
+          </div>
+        ) : (
+          <div className="border border-slate-800 rounded-xl overflow-hidden bg-[#0F1115]">
+            <div className="overflow-x-auto">
+              <table className="w-full min-w-[720px] text-left text-xs border-collapse">
+                <thead className="bg-[#090A0D] text-slate-400 font-bold border-b border-slate-800 uppercase tracking-wider text-[10px]">
+                  <tr>
+                    <th className="py-2.5 px-3">Fecha / Hora</th>
+                    <th className="py-2.5 px-3">Serial</th>
+                    <th className="py-2.5 px-3">IP Origen</th>
+                    <th className="py-2.5 px-3">Motivo</th>
+                    <th className="py-2.5 px-3">Detalle</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-slate-800/60">
+                  {rejectedEvents.slice(0, 25).map((ev) => (
+                    <tr key={ev.id} className="hover:bg-slate-900/50">
+                      <td className="py-2 px-3 font-mono text-[11px] text-slate-400 whitespace-nowrap">
+                        {ev.created_at ? new Date(ev.created_at).toLocaleString('es-PE', { timeZone: 'America/Lima' }) : '-'}
+                      </td>
+                      <td className="py-2 px-3 font-mono text-[11px] text-white">{ev.device_sn || 'DESCONOCIDO'}</td>
+                      <td className="py-2 px-3 font-mono text-[11px] text-amber-300">{ev.ip_origen || '-'}</td>
+                      <td className="py-2 px-3">
+                        <span className="px-2 py-0.5 rounded text-[10px] font-bold bg-rose-950 text-rose-300 border border-rose-800">
+                          {ev.motivo}
+                        </span>
+                      </td>
+                      <td className="py-2 px-3 text-[11px] text-slate-300 max-w-[340px] truncate" title={ev.detalle || ''}>
+                        {ev.detalle || ev.endpoint || '-'}
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
           </div>
         )}
       </div>

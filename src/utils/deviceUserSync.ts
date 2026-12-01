@@ -273,7 +273,7 @@ export function reconcileDeviceUsers(params: ReconcileParams): ReconcileResult {
     method,
     sourceScope,
     executedBy,
-    executedRole = 'ADMIN_GENERAL',
+    executedRole = 'SUPER_ADMIN',
     message = 'Consulta completada.',
   } = params;
 

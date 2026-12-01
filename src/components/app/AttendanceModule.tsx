@@ -23,10 +23,11 @@ import {
   KeyRound,
 } from 'lucide-react';
 import { DataTablePagination } from '../common/DataTablePagination';
-import { getApiUrl } from '../../utils/apiConfig';
+import { apiFetch } from '../../lib/apiClient';
 import { normalizePersonName } from '../../utils/nameUtils';
 import { resolveEmployeeForDevicePin } from '../../utils/deviceUserSync';
-import { supabase, getSupabaseClient, isPlaceholderSupabaseUrl } from '../../lib/supabaseClient';
+import { normalizeRole } from '../../utils/roleUtils';
+import { formatLimaLocale, formatLimaTimestamp } from '../../utils/limaTime';
 
 type SyncBannerStatus =
   | 'OFFLINE'
@@ -54,12 +55,13 @@ interface AttendanceModuleProps {
 }
 
 const AUTHORIZED_LINK_ROLES = [
-  'ADMIN_GENERAL',
-  'HR_ADMIN',
+  'SUPER_ADMIN',
+  'ADMINISTRADOR_SISTEMA',
+  'DIRECTOR_DEPENDENCIA',
   'JEFE_RRHH',
+  'RRHH',
+  'JEFE_AREA',
   'CONTROL_ASISTENCIA',
-  'SUPERVISOR',
-  'DIRECTOR_GENERAL',
 ];
 
 function getStatusBannerMeta(statusCode: string | undefined, success: boolean): { code: SyncBannerStatus; title: string } {
@@ -85,16 +87,7 @@ function getStatusBannerMeta(statusCode: string | undefined, success: boolean): 
 
 function formatSyncTimestamp(iso?: string | null): string {
   if (!iso) return 'Sin sincronización registrada';
-  const d = new Date(iso);
-  if (Number.isNaN(d.getTime())) return String(iso);
-  return d.toLocaleString('es-PE', {
-    year: 'numeric',
-    month: '2-digit',
-    day: '2-digit',
-    hour: '2-digit',
-    minute: '2-digit',
-    second: '2-digit',
-  });
+  return formatLimaLocale(iso);
 }
 
 export const AttendanceModule: React.FC<AttendanceModuleProps> = ({
@@ -105,7 +98,7 @@ export const AttendanceModule: React.FC<AttendanceModuleProps> = ({
   activeRole,
   onRefresh,
 }) => {
-  const [activeTab, setActiveTab] = useState<'punches' | 'pending' | 'consolidated'>('punches');
+  const [activeTab, setActiveTab] = useState<'punches' | 'pending' | 'unlinked' | 'discarded' | 'consolidated'>('punches');
   const [searchTerm, setSearchTerm] = useState('');
   const [dateFilter, setDateFilter] = useState('');
   const [deviceFilter, setDeviceFilter] = useState('ALL');
@@ -197,7 +190,7 @@ export const AttendanceModule: React.FC<AttendanceModuleProps> = ({
           const res = await electronAPI.getBioTimeConfig();
           applyBt(res?.config || res);
         } else {
-          const res = await fetch(getApiUrl('/api/zkteco/biotime/config'));
+          const res = await apiFetch('/api/zkteco/biotime/config');
           const data = await res.json();
           if (data?.config) applyBt(data.config);
         }
@@ -218,9 +211,10 @@ export const AttendanceModule: React.FC<AttendanceModuleProps> = ({
   const [selectedLinkEmployeeId, setSelectedLinkEmployeeId] = useState('');
   const [savePinToEmployee, setSavePinToEmployee] = useState(true);
   const [applyToSameCode, setApplyToSameCode] = useState(true);
+  const [linkEffectiveFrom, setLinkEffectiveFrom] = useState('');
   const [linkingSaving, setLinkingSaving] = useState(false);
 
-  const canLinkWorkers = AUTHORIZED_LINK_ROLES.includes(activeRole);
+  const canLinkWorkers = AUTHORIZED_LINK_ROLES.includes(normalizeRole(activeRole));
 
   // Latest saved device config (no hardcoded IPs)
   const activeDevice = useMemo(() => {
@@ -250,11 +244,25 @@ export const AttendanceModule: React.FC<AttendanceModuleProps> = ({
   const pendingPunches = useMemo(() => {
     return rawPunches.filter(
       (p) =>
+        p.vinculo_estado === 'SIN_VINCULAR' ||
         p.validation_status === 'PENDIENTE_IDENTIFICACION' ||
         p.employee_name === 'Pendiente de Identificación' ||
         (!p.employee_id && !employees.some((e) => e.dni === p.employee_dni || e.zkteco_pin === p.employee_code || e.biometric_user_id === p.employee_code))
     );
   }, [rawPunches, employees]);
+
+  const unlinkedPunches = useMemo(() => {
+    return rawPunches.filter(
+      (p) =>
+        p.vinculo_estado === 'SIN_VINCULAR' ||
+        p.validation_status === 'PENDIENTE_IDENTIFICACION' ||
+        !p.employee_id
+    );
+  }, [rawPunches]);
+
+  const discardedPunches = useMemo(() => {
+    return rawPunches.filter((p) => p.estado_validez === 'DESCARTADA');
+  }, [rawPunches]);
 
   const deviceOptions = useMemo(() => {
     const map = new Map<string, { value: string; label: string }>();
@@ -339,7 +347,7 @@ export const AttendanceModule: React.FC<AttendanceModuleProps> = ({
     setUsbImporting(true);
     setActionBanner(null);
     try {
-      const res = await fetch(getApiUrl('/api/zkteco/upload-attlog'), {
+      const res = await apiFetch('/api/zkteco/upload-attlog', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
@@ -375,8 +383,8 @@ export const AttendanceModule: React.FC<AttendanceModuleProps> = ({
     }
   };
 
-  // Persistencia directa idempotente en Supabase en lotes de 200 filas (+ enriquecimiento local)
-  const persistPunchesDirectlyToSupabase = async (
+  // Respaldo local idempotente en Electron (+ resolución local) cuando la API central no responde
+  const persistPunchesLocallyFallback = async (
     punches: any[],
     source: string,
     deviceMeta?: { id?: string; serial?: string; name?: string }
@@ -404,7 +412,7 @@ export const AttendanceModule: React.FC<AttendanceModuleProps> = ({
         if (Array.isArray(ipcStore?.users)) deviceUsersList = ipcStore.users;
       }
       if (deviceUsersList.length === 0) {
-        const duRes = await fetch(getApiUrl('/api/zkteco/device-users'));
+        const duRes = await apiFetch('/api/zkteco/device-users');
         if (duRes.ok) {
           const duData = await duRes.json();
           if (Array.isArray(duData?.users)) deviceUsersList = duData.users;
@@ -448,7 +456,6 @@ export const AttendanceModule: React.FC<AttendanceModuleProps> = ({
 
     const identified = fullRows.length - unidentified;
 
-    // Persistir versión enriquecida en Electron local antes de intentar nube
     try {
       const electronAPI = typeof window !== 'undefined' ? window.electronAPI : undefined;
       if (electronAPI && typeof electronAPI.saveRawPunches === 'function') {
@@ -456,79 +463,15 @@ export const AttendanceModule: React.FC<AttendanceModuleProps> = ({
       }
     } catch (_) {}
 
-    if (isPlaceholderSupabaseUrl()) {
-      return {
-        ok: false,
-        count: fullRows.length,
-        identified,
-        unidentified,
-        enrichedRows: fullRows,
-        cloudSkippedOrOffline: true,
-        error: 'Instancia Supabase no configurada (URL de ejemplo inexistente).',
-      };
-    }
-
-    try {
-      const sbClient = getSupabaseClient();
-      const CHUNK_SIZE = 200;
-      for (let i = 0; i < fullRows.length; i += CHUNK_SIZE) {
-        const chunk = fullRows.slice(i, i + CHUNK_SIZE);
-        const { error } = await sbClient.from('marcaciones_raw').upsert(chunk, { onConflict: 'id' });
-        if (!error) continue;
-
-        const msg = error.message || '';
-        if (msg.includes('column') || error.code === '42703' || error.code === 'PGRST204') {
-          const coreChunk = chunk.map((r) => ({
-            id: r.id,
-            device_id: r.device_id,
-            device_sn: r.device_sn,
-            device_name: r.device_name,
-            employee_dni: r.employee_dni,
-            employee_name: r.employee_name,
-            timestamp: r.timestamp,
-            fecha: r.fecha,
-            hora: r.hora,
-            punch_type: r.punch_type,
-            verify_mode: r.verify_mode,
-            processed: r.processed,
-          }));
-          const retry = await sbClient.from('marcaciones_raw').upsert(coreChunk, { onConflict: 'id' });
-          if (retry.error) {
-            return {
-              ok: false,
-              count: fullRows.length,
-              identified,
-              unidentified,
-              enrichedRows: fullRows,
-              error: retry.error.message,
-            };
-          }
-        } else {
-          const isNetErr = /failed to fetch|network|enotfound|err_name_not_resolved/i.test(msg);
-          return {
-            ok: false,
-            count: fullRows.length,
-            identified,
-            unidentified,
-            enrichedRows: fullRows,
-            cloudSkippedOrOffline: isNetErr,
-            error: msg,
-          };
-        }
-      }
-      return { ok: true, count: fullRows.length, identified, unidentified, enrichedRows: fullRows };
-    } catch (err: any) {
-      const errMsg = err?.message || 'Error guardando en Supabase';
-      return {
-        ok: false,
-        count: fullRows.length,
-        identified,
-        unidentified,
-        enrichedRows: fullRows,
-        cloudSkippedOrOffline: /failed to fetch|network/i.test(errMsg),
-        error: errMsg,
-      };
-    }
+    return {
+      ok: false,
+      count: fullRows.length,
+      identified,
+      unidentified,
+      enrichedRows: fullRows,
+      cloudSkippedOrOffline: true,
+      error: 'API central no disponible temporalmente; marcaciones guardadas en almacenamiento local del equipo.',
+    };
   };
 
   // Manual synchronization from configured ZKTeco clock (Electron physical LAN read or backend fallback)
@@ -584,7 +527,7 @@ export const AttendanceModule: React.FC<AttendanceModuleProps> = ({
         }
 
         try {
-          const ingestRes = await fetch(getApiUrl('/api/zkteco/ingest-punches'), {
+          const ingestRes = await apiFetch('/api/zkteco/ingest-punches', {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify({
@@ -613,41 +556,25 @@ export const AttendanceModule: React.FC<AttendanceModuleProps> = ({
           }
         } catch (_) {}
 
-        // Fallback directo a Supabase si el backend local no respondió
-        const directSave = await persistPunchesDirectlyToSupabase(punches, res.source || 'DIRECT_READ', {
+        // Respaldo local en Electron si la API central no respondió
+        const directSave = await persistPunchesLocallyFallback(punches, res.source || 'DIRECT_READ', {
           id: activeDevice.id,
           serial: res.serial_number || activeDevice.serial_number,
           name: activeDevice.name,
         });
         setManualLastSync(new Date().toISOString());
-        if (directSave.ok) {
-          setActionBanner({
-            success: true,
-            statusCode: 'PUNCHES_RECEIVED',
-            title: 'Marcaciones recibidas correctamente',
-            message: `Se leyeron ${punches.length} marcaciones reales desde ${activeDevice.ip_address}:${activeDevice.port} y se almacenaron en Supabase (${directSave.identified} identificadas, ${directSave.unidentified} pendientes).`,
-          });
-        } else if (directSave.cloudSkippedOrOffline) {
-          setActionBanner({
-            success: true,
-            statusCode: 'PUNCHES_RECEIVED',
-            title: 'Marcaciones reales guardadas localmente',
-            message: `Se leyeron ${punches.length} marcaciones reales desde ${activeDevice.ip_address}:${activeDevice.port} y se guardaron en este equipo (${directSave.identified} identificadas, ${directSave.unidentified} pendientes). Sincronización en nube Supabase pendiente: ${directSave.error}`,
-          });
-        } else {
-          setActionBanner({
-            success: false,
-            statusCode: 'DB_ERROR',
-            title: 'Marcaciones guardadas localmente (error en Supabase)',
-            message: `Marcaciones leídas (${punches.length}), pero error al guardar en Supabase: ${directSave.error}`,
-          });
-        }
+        setActionBanner({
+          success: true,
+          statusCode: 'PUNCHES_RECEIVED',
+          title: 'Marcaciones reales guardadas localmente',
+          message: `Se leyeron ${punches.length} marcaciones reales desde ${activeDevice.ip_address}:${activeDevice.port} y se guardaron en este equipo (${directSave.identified} identificadas, ${directSave.unidentified} pendientes). Sincronización con servidor central pendiente: ${directSave.error}`,
+        });
         if (onRefresh) onRefresh();
         return;
       }
 
       // Server / Browser mode: ask backend using latest stored device config
-      const res = await fetch(getApiUrl(`/api/zkteco/devices/${encodeURIComponent(activeDevice.id)}/sync`), {
+      const res = await apiFetch(`/api/zkteco/devices/${encodeURIComponent(activeDevice.id)}/sync`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
@@ -717,7 +644,7 @@ export const AttendanceModule: React.FC<AttendanceModuleProps> = ({
           steps: mappedSteps,
         });
       } else {
-        const res = await fetch(getApiUrl('/api/zkteco/diagnose-pipeline'), {
+        const res = await apiFetch('/api/zkteco/diagnose-pipeline', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({
@@ -793,7 +720,7 @@ export const AttendanceModule: React.FC<AttendanceModuleProps> = ({
         });
         setBtInspectReport(rep);
       } else {
-        const res = await fetch(getApiUrl('/api/zkteco/biotime/inspect'), {
+        const res = await apiFetch('/api/zkteco/biotime/inspect', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({
@@ -899,7 +826,7 @@ export const AttendanceModule: React.FC<AttendanceModuleProps> = ({
         }
 
         try {
-          const ingestRes = await fetch(getApiUrl('/api/zkteco/ingest-punches'), {
+          const ingestRes = await apiFetch('/api/zkteco/ingest-punches', {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify({
@@ -929,40 +856,24 @@ export const AttendanceModule: React.FC<AttendanceModuleProps> = ({
           }
         } catch (_) {}
 
-        const directSave = await persistPunchesDirectlyToSupabase(punches, btRes.source || 'BIOTIME_API', {
+        const directSave = await persistPunchesLocallyFallback(punches, btRes.source || 'BIOTIME_API', {
           id: activeDevice?.id || 'dev-01',
           serial: params.serial,
           name: activeDevice?.name || 'ZKTeco G3 (vía BioTime)',
         });
         setManualLastSync(new Date().toISOString());
-        if (directSave.ok) {
-          setActionBanner({
-            success: true,
-            statusCode: 'PUNCHES_RECEIVED',
-            title: 'Marcaciones recibidas desde BioTime PRO',
-            message: `Se extrajeron ${punches.length} marcaciones reales desde ${btRes.source} y se sincronizaron en Supabase (${directSave.identified} identificadas, ${directSave.unidentified} pendientes).`,
-          });
-        } else if (directSave.cloudSkippedOrOffline) {
-          setActionBanner({
-            success: true,
-            statusCode: 'PUNCHES_RECEIVED',
-            title: 'Marcaciones reales extraídas y guardadas localmente',
-            message: `Se extrajeron ${punches.length} marcaciones reales desde BioTime PRO y ya están disponibles en este equipo (${directSave.identified} identificadas, ${directSave.unidentified} pendientes). La nube Supabase no respondió (${directSave.error}); puede configurar su proyecto Supabase real en Configuración → Base de Datos Supabase.`,
-          });
-        } else {
-          setActionBanner({
-            success: false,
-            statusCode: 'DB_ERROR',
-            title: 'Marcaciones guardadas localmente (error en Supabase)',
-            message: `Leídas y guardadas en este equipo (${punches.length}), pero Supabase devolvió: ${directSave.error}`,
-          });
-        }
+        setActionBanner({
+          success: true,
+          statusCode: 'PUNCHES_RECEIVED',
+          title: 'Marcaciones reales extraídas y guardadas localmente',
+          message: `Se extrajeron ${punches.length} marcaciones reales desde BioTime PRO y ya están disponibles en este equipo (${directSave.identified} identificadas, ${directSave.unidentified} pendientes). ${directSave.error}`,
+        });
         setShowBioTimeModal(false);
         if (onRefresh) onRefresh();
         return;
       }
 
-      const res = await fetch(getApiUrl('/api/zkteco/biotime/sync'), {
+      const res = await apiFetch('/api/zkteco/biotime/sync', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
@@ -1015,23 +926,26 @@ export const AttendanceModule: React.FC<AttendanceModuleProps> = ({
     setSelectedLinkEmployeeId('');
     setSavePinToEmployee(true);
     setApplyToSameCode(true);
+    const punchLima = formatLimaTimestamp(punch.timestamp);
+    setLinkEffectiveFrom(punchLima && punchLima.length >= 10 ? punchLima.slice(0, 10) : '');
   };
 
   const handleConfirmEmployeeLink = async () => {
     if (!linkingPunch || !selectedLinkEmployeeId) return;
     setLinkingSaving(true);
     try {
-      const res = await fetch(getApiUrl(`/api/zkteco/punches/${encodeURIComponent(linkingPunch.id)}/assign-employee`), {
+      const res = await apiFetch(`/api/zkteco/punches/${encodeURIComponent(linkingPunch.id)}/assign-employee`, {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
-          'x-user-role': activeRole,
+          'x-user-role': normalizeRole(activeRole),
         },
         body: JSON.stringify({
           employee_id: selectedLinkEmployeeId,
           employee_code: linkingPunch.employee_code || linkingPunch.employee_dni,
           save_pin_to_employee: savePinToEmployee,
           apply_to_same_code: applyToSameCode,
+          effective_from: linkEffectiveFrom ? `${linkEffectiveFrom}T00:00:00-05:00` : undefined,
         }),
       });
       const data = await res.json();
@@ -1047,43 +961,6 @@ export const AttendanceModule: React.FC<AttendanceModuleProps> = ({
         if (onRefresh) onRefresh();
       }
     } catch (err: any) {
-      // Fallback directo a Supabase si el backend local no está arriba
-      try {
-        const emp = employees.find((e) => e.id === selectedLinkEmployeeId);
-        if (emp) {
-          const empName = normalizePersonName(`${emp.first_name || ''} ${emp.last_name || ''}`.trim());
-          const code = linkingPunch.employee_code || linkingPunch.employee_dni;
-          const punchSn = String(linkingPunch.device_sn || '').trim().toUpperCase();
-          const targetIds = applyToSameCode && code
-            ? rawPunches
-                .filter(
-                  (p) =>
-                    (p.employee_code || p.employee_dni) === code &&
-                    (!punchSn || String(p.device_sn || '').trim().toUpperCase() === punchSn)
-                )
-                .map((p) => p.id)
-            : [linkingPunch.id];
-          const { error: upErr } = await supabase
-            .from('marcaciones_raw')
-            .update({ employee_id: emp.id, employee_dni: emp.dni, employee_name: empName, validation_status: 'VALIDA', processed: true })
-            .in('id', targetIds);
-          if (!upErr) {
-            if (savePinToEmployee && code) {
-              await supabase.from('trabajadores').update({ zkteco_pin: code }).eq('id', emp.id);
-            }
-            setActionBanner({
-              success: true,
-              statusCode: 'PUNCHES_RECEIVED',
-              title: 'Trabajador vinculado en Supabase',
-              message: `Se vinculó ${empName} (${emp.dni}) a ${targetIds.length} marcación(es).`,
-            });
-            setLinkingPunch(null);
-            if (onRefresh) onRefresh();
-            return;
-          }
-        }
-      } catch (_) {}
-
       setActionBanner({
         success: false,
         statusCode: 'DB_ERROR',
@@ -1143,7 +1020,7 @@ export const AttendanceModule: React.FC<AttendanceModuleProps> = ({
   // Filter raw punches (supports date, worker name/dni/code/org, and device)
   const applyPunchFilters = (list: MarcacionRaw[]) => {
     return list.filter((p) => {
-      if (dateFilter && p.fecha !== dateFilter && !p.timestamp?.startsWith(dateFilter)) return false;
+      if (dateFilter && p.fecha !== dateFilter && !formatLimaTimestamp(p.timestamp).startsWith(dateFilter)) return false;
       if (deviceFilter !== 'ALL' && p.device_sn !== deviceFilter && p.device_id !== deviceFilter) return false;
       if (searchTerm) {
         const term = searchTerm.toLowerCase();
@@ -1182,6 +1059,16 @@ export const AttendanceModule: React.FC<AttendanceModuleProps> = ({
     [pendingPunches, searchTerm, dateFilter, deviceFilter, employeeLookup]
   );
 
+  const filteredUnlinkedPunches = useMemo(
+    () => applyPunchFilters(unlinkedPunches),
+    [unlinkedPunches, searchTerm, dateFilter, deviceFilter, employeeLookup]
+  );
+
+  const filteredDiscardedPunches = useMemo(
+    () => applyPunchFilters(discardedPunches),
+    [discardedPunches, searchTerm, dateFilter, deviceFilter, employeeLookup]
+  );
+
   // Filter attendance records
   const filteredAttendance = useMemo(() => {
     return attendance.filter((a) => {
@@ -1210,7 +1097,14 @@ export const AttendanceModule: React.FC<AttendanceModuleProps> = ({
     });
   }, [attendance, searchTerm, dateFilter, employeeLookup]);
 
-  const activePunchRows = activeTab === 'pending' ? filteredPendingPunches : filteredPunches;
+  const activePunchRows =
+    activeTab === 'pending'
+      ? filteredPendingPunches
+      : activeTab === 'unlinked'
+      ? filteredUnlinkedPunches
+      : activeTab === 'discarded'
+      ? filteredDiscardedPunches
+      : filteredPunches;
 
   const paginatedPunches = useMemo(() => {
     const start = (currentPage - 1) * pageSize;
@@ -1462,6 +1356,36 @@ export const AttendanceModule: React.FC<AttendanceModuleProps> = ({
 
         <button
           onClick={() => {
+            setActiveTab('unlinked');
+            setCurrentPage(1);
+          }}
+          className={`px-4 py-2.5 text-xs font-semibold border-b-2 transition-colors flex items-center gap-2 whitespace-nowrap ${
+            activeTab === 'unlinked'
+              ? 'border-cyan-500 text-cyan-400 bg-cyan-950/20'
+              : 'border-transparent text-slate-400 hover:text-slate-200'
+          }`}
+        >
+          <Link2 className="w-4 h-4" />
+          <span>Sin Vincular ({unlinkedPunches.length})</span>
+        </button>
+
+        <button
+          onClick={() => {
+            setActiveTab('discarded');
+            setCurrentPage(1);
+          }}
+          className={`px-4 py-2.5 text-xs font-semibold border-b-2 transition-colors flex items-center gap-2 whitespace-nowrap ${
+            activeTab === 'discarded'
+              ? 'border-rose-500 text-rose-400 bg-rose-950/20'
+              : 'border-transparent text-slate-400 hover:text-slate-200'
+          }`}
+        >
+          <AlertTriangle className="w-4 h-4" />
+          <span>Descartadas (Reglas) ({discardedPunches.length})</span>
+        </button>
+
+        <button
+          onClick={() => {
             setActiveTab('consolidated');
             setCurrentPage(1);
           }}
@@ -1678,7 +1602,7 @@ export const AttendanceModule: React.FC<AttendanceModuleProps> = ({
                             </div>
                           )}
                         </td>
-                        <td className="py-2.5 px-3 font-mono text-amber-300 whitespace-nowrap">{p.timestamp}</td>
+                        <td className="py-2.5 px-3 font-mono text-amber-300 whitespace-nowrap">{formatLimaTimestamp(p.timestamp)}</td>
                         <td className="py-2.5 px-3 text-[11px] min-w-[140px]">
                           <div className="text-slate-200">{p.device_name || 'ZKTeco G3'}</div>
                           <div className="font-mono text-slate-500 text-[10px]">{p.device_sn || p.device_id}</div>
@@ -1699,19 +1623,44 @@ export const AttendanceModule: React.FC<AttendanceModuleProps> = ({
                           <div>{p.source || 'DIRECT_READ'}</div>
                           <div className="text-slate-500">{formatSyncTimestamp(p.synced_at || p.created_at)}</div>
                         </td>
-                        <td className="py-2.5 px-3 font-mono text-[10px] whitespace-nowrap">
-                          {isPending ? (
-                            <span className="px-2 py-0.5 rounded bg-amber-950 text-amber-300 border border-amber-700">
-                              PENDIENTE
+                        <td className="py-2.5 px-3 font-mono text-[10px] space-y-1 whitespace-nowrap">
+                          {p.estado_validez === 'DESCARTADA' ? (
+                            <div className="space-y-0.5">
+                              <span className="px-2 py-0.5 rounded bg-rose-950 text-rose-300 border border-rose-800 inline-block">
+                                DESCARTADA
+                              </span>
+                              {p.motivo_descarte && (
+                                <div className="text-[9px] text-rose-300/90 max-w-[170px] truncate" title={p.motivo_descarte}>
+                                  {p.motivo_descarte}
+                                </div>
+                              )}
+                            </div>
+                          ) : p.estado_validez === 'PENDIENTE_REVISION' ? (
+                            <div className="space-y-0.5">
+                              <span className="px-2 py-0.5 rounded bg-amber-950 text-amber-300 border border-amber-700 inline-block">
+                                PENDIENTE_REVISION
+                              </span>
+                              {p.motivo_descarte && (
+                                <div className="text-[9px] text-amber-300/90">{p.motivo_descarte}</div>
+                              )}
+                            </div>
+                          ) : isPending || p.vinculo_estado === 'SIN_VINCULAR' ? (
+                            <span className="px-2 py-0.5 rounded bg-amber-950 text-amber-300 border border-amber-700 inline-block">
+                              SIN VINCULAR
                             </span>
                           ) : (
-                            <span className="px-2 py-0.5 rounded bg-emerald-950 text-emerald-300 border border-emerald-800">
-                              {p.validation_status || 'VALIDA'}
-                            </span>
+                            <div className="space-y-0.5">
+                              <span className="px-2 py-0.5 rounded bg-emerald-950 text-emerald-300 border border-emerald-800 inline-block">
+                                {p.estado_validez || p.validation_status || 'VALIDA'}
+                              </span>
+                              {p.ventana_asignada && (
+                                <div className="text-[9px] text-cyan-300">{p.ventana_asignada}</div>
+                              )}
+                            </div>
                           )}
                         </td>
                         <td className="py-2.5 px-3 text-right whitespace-nowrap">
-                          {isPending && canLinkWorkers ? (
+                          {(isPending || p.vinculo_estado === 'SIN_VINCULAR') && canLinkWorkers ? (
                             <button
                               onClick={() => openLinkModal(p)}
                               className="px-2.5 py-1 bg-amber-600 hover:bg-amber-500 text-white rounded-md text-[11px] font-semibold inline-flex items-center gap-1 transition-colors"
@@ -1863,7 +1812,7 @@ export const AttendanceModule: React.FC<AttendanceModuleProps> = ({
                 </div>
                 <div>
                   <span className="text-slate-400 block text-[10px] uppercase">Fecha y Hora Original</span>
-                  <span className="font-mono text-white">{linkingPunch.timestamp}</span>
+                  <span className="font-mono text-white">{formatLimaTimestamp(linkingPunch.timestamp)}</span>
                 </div>
                 <div>
                   <span className="text-slate-400 block text-[10px] uppercase">Dispositivo</span>
@@ -1933,8 +1882,19 @@ export const AttendanceModule: React.FC<AttendanceModuleProps> = ({
                     onChange={(e) => setApplyToSameCode(e.target.checked)}
                     className="rounded border-slate-700 bg-slate-900 text-amber-500"
                   />
-                  <span>Aplicar correspondencia a todas las marcaciones pendientes con el mismo código</span>
+                  <span>Aplicar correspondencia a marcaciones SIN VINCULAR con este mismo código desde la fecha de vigencia</span>
                 </label>
+                {applyToSameCode && (
+                  <div className="pt-1 flex items-center gap-3">
+                    <label className="text-[11px] text-slate-400">Vigente desde (Lima):</label>
+                    <input
+                      type="date"
+                      value={linkEffectiveFrom}
+                      onChange={(e) => setLinkEffectiveFrom(e.target.value)}
+                      className="px-2.5 py-1 bg-[#090A0D] border border-slate-700 rounded text-white font-mono text-xs"
+                    />
+                  </div>
+                )}
               </div>
             </div>
 

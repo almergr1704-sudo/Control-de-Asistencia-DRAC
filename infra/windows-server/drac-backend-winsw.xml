@@ -1,0 +1,25 @@
+<service>
+  <id>DRAC-Asistencia-Backend</id>
+  <name>DRAC Control de Asistencia - Backend API</name>
+  <description>Servicio institucional Express + PostgreSQL + WebSocket para el Sistema de Control de Asistencia DRAC Cajamarca.</description>
+  <executable>C:\Program Files\nodejs\node.exe</executable>
+  <arguments>C:\DRAC\app\dist\server.cjs</arguments>
+  <workingdirectory>C:\DRAC\app</workingdirectory>
+  <startmode>Automatic</startmode>
+  <delayedAutoStart>true</delayedAutoStart>
+  <env name="NODE_ENV" value="production" />
+  <env name="PORT" value="3000" />
+  <env name="HOST" value="127.0.0.1" />
+  <env name="DRAC_DATA_DIR" value="C:\DRAC\data" />
+  <onfailure action="restart" delay="5 sec" />
+  <onfailure action="restart" delay="15 sec" />
+  <onfailure action="restart" delay="30 sec" />
+  <resetfailure>1 hour</resetfailure>
+  <logpath>C:\DRAC\logs</logpath>
+  <log mode="roll-by-size-time">
+    <sizeThreshold>10240</sizeThreshold>
+    <pattern>yyyyMMdd</pattern>
+    <autoRollAtTime>00:00:00</autoRollAtTime>
+    <keepFiles>14</keepFiles>
+  </log>
+</service>

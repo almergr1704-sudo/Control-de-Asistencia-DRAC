@@ -15,6 +15,7 @@ import {
   canApproveAsBoss,
 } from './encargaturaUtils';
 import { normalizePersonName, buildNormalizedFullName, matchesSearch } from './nameUtils';
+import { isBossOrDirectorRole, isHrAdminRole, normalizeRole } from './roleUtils';
 
 /**
  * Calcula los días calendario computables entre dos fechas (ambas inclusive)
@@ -113,7 +114,7 @@ export function getImmediateBossForEmployee(params: {
     const director = allEmployees.find(
       (e) =>
         e.direccion_organo_id === requester.direccion_organo_id &&
-        (e.is_jefe_director || e.role === 'DIRECTOR_GENERAL' || e.role === 'JEFE_RRHH' || e.role === 'JEFE') &&
+        (e.is_jefe_director || isBossOrDirectorRole(e.role) || normalizeRole(e.role) === 'JEFE_RRHH') &&
         e.id !== requester.id
     );
     if (director) {
@@ -190,8 +191,8 @@ export function canUserApproveVacation(params: {
     };
   }
 
-  // Admins y Jefes de RRHH tienen facultad general si se requiere
-  if (currentUserRole === 'ADMIN_GENERAL' || currentUserRole === 'JEFE_RRHH' || currentUserRole === 'HR_ADMIN') {
+  // Admins y RRHH tienen facultad general si se requiere
+  if (isHrAdminRole(currentUserRole)) {
     return {
       canApprove: true,
       isSelfApproval: false,

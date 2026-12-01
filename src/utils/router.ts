@@ -1,4 +1,5 @@
 import { RoleType } from '../types';
+import { normalizeRole } from './roleUtils';
 
 export const VIEW_TO_HASH: Record<string, string> = {
   dash_overview: '#/dashboard',
@@ -120,14 +121,16 @@ export const VIEW_TO_GROUP: Record<string, string> = {
   config_system: 'config',
 };
 
-export function isViewAllowedForRole(viewId: string, role: RoleType): boolean {
-  // 1. ADMINISTRADOR GENERAL & HR ADMIN - Acceso Total
-  if (role === 'ADMIN_GENERAL' || role === 'HR_ADMIN') {
+export function isViewAllowedForRole(viewId: string, rawRole: RoleType): boolean {
+  const role = normalizeRole(rawRole);
+
+  // 1. SUPER_ADMIN, ADMINISTRADOR_SISTEMA y RRHH - Acceso Completo
+  if (role === 'SUPER_ADMIN' || role === 'ADMINISTRADOR_SISTEMA' || role === 'RRHH') {
     return true;
   }
 
-  // 2. TRABAJADOR / EMPLEADO BASE - Exclusivamente datos y trámites propios
-  if (role === 'TRABAJADOR' || role === 'EMPLOYEE') {
+  // 2. TRABAJADOR - Exclusivamente datos y trámites propios
+  if (role === 'TRABAJADOR') {
     return (
       viewId === 'dash_overview' ||
       viewId === 'attendance_list' ||
@@ -142,35 +145,29 @@ export function isViewAllowedForRole(viewId: string, role: RoleType): boolean {
     );
   }
 
-  // 3. JEFE INMEDIATO / SUPERVISOR
-  // REGLA DE SEGURIDAD CRÍTICA: NO es un perfil administrativo.
-  // NO puede acceder a Organización, Directorio de Personal (gestión/creación), Configuración, Usuarios, Roles, Marcadores ni Horarios.
-  if (role === 'JEFE' || role === 'SUPERVISOR') {
+  // 3. JEFE_AREA - Gestión operativa de su equipo directo (sin módulos administrativos)
+  if (role === 'JEFE_AREA') {
     return (
       viewId === 'dash_overview' ||
-      // Mi Asistencia & Asistencia de personal
       viewId === 'attendance_list' ||
       viewId === 'attendance_punches' ||
-      // Mis Vacaciones & Aprobaciones de personal
       viewId === 'vacations_new' ||
       viewId === 'vacations_requests' ||
       viewId === 'vacations_my' ||
       viewId === 'vacations_approvals' ||
       viewId === 'vacations_history' ||
-      // Mis Papeletas & Papeletas de su personal (VoBo e Historial)
       viewId === 'papeletas_new' ||
       viewId === 'papeletas_my' ||
       viewId === 'papeletas_pending' ||
       viewId === 'papeletas_approved' ||
       viewId === 'papeletas_history' ||
-      // Reportes de su ámbito
       viewId === 'reports_attendance' ||
       viewId === 'reports_papeletas' ||
       viewId === 'reports_vacations'
     );
   }
 
-  // 4. JEFE DE RECURSOS HUMANOS (RRHH)
+  // 4. JEFE_RRHH
   if (role === 'JEFE_RRHH') {
     return (
       !viewId.startsWith('admin_') &&
@@ -179,8 +176,8 @@ export function isViewAllowedForRole(viewId: string, role: RoleType): boolean {
     );
   }
 
-  // 5. SEGURIDAD / VIGILANCIA (GARITA)
-  if (role === 'VIGILANCIA' || role === 'SECURITY_GUARD') {
+  // 5. VIGILANCIA (GARITA)
+  if (role === 'VIGILANCIA') {
     return (
       viewId === 'dash_overview' ||
       viewId.startsWith('security_') ||
@@ -188,8 +185,8 @@ export function isViewAllowedForRole(viewId: string, role: RoleType): boolean {
     );
   }
 
-  // 6. DIRECTOR GENERAL - Supervisión institucional macro
-  if (role === 'DIRECTOR_GENERAL') {
+  // 6. DIRECTOR_DEPENDENCIA
+  if (role === 'DIRECTOR_DEPENDENCIA') {
     return (
       viewId === 'dash_overview' ||
       viewId === 'attendance_list' ||
@@ -206,7 +203,7 @@ export function isViewAllowedForRole(viewId: string, role: RoleType): boolean {
     );
   }
 
-  // 7. CONTROL DE ASISTENCIA
+  // 7. CONTROL_ASISTENCIA
   if (role === 'CONTROL_ASISTENCIA') {
     return (
       !viewId.startsWith('admin_') &&

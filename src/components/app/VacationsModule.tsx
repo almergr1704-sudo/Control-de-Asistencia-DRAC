@@ -106,16 +106,17 @@ export const VacationsModule: React.FC<VacationsModuleProps> = ({
   }, [currentUser, employees, activeUserDni]);
 
   const isEditorRole =
-    activeRole === 'HR_ADMIN' ||
-    activeRole === 'ADMIN_GENERAL' ||
+    activeRole === 'RRHH' ||
+    activeRole === 'SUPER_ADMIN' ||
+    activeRole === 'ADMINISTRADOR_SISTEMA' ||
     activeRole === 'JEFE_RRHH' ||
     activeRole === 'CONTROL_ASISTENCIA';
 
   const isBossRole =
-    activeRole === 'JEFE' ||
-    activeRole === 'SUPERVISOR' ||
-    activeRole === 'DIRECTOR_GENERAL' ||
-    activeRole === 'ADMIN_GENERAL' ||
+    activeRole === 'JEFE_AREA' ||
+    activeRole === 'DIRECTOR_DEPENDENCIA' ||
+    activeRole === 'SUPER_ADMIN' ||
+    activeRole === 'ADMINISTRADOR_SISTEMA' ||
     activeRole === 'JEFE_RRHH';
 
   // Active Encargaturas where current user is the encargado temporal
@@ -135,9 +136,9 @@ export const VacationsModule: React.FC<VacationsModuleProps> = ({
     if (activeView === 'vacations_approvals') return 'boss_approvals';
     if (activeView === 'vacations_new' || activeView === 'vacations_my') return 'my_vacations';
     if (activeView === 'vacations_requests') {
-      return (activeRole === 'TRABAJADOR' || activeRole === 'EMPLOYEE') && !isTemporaryBoss ? 'my_vacations' : 'all';
+      return activeRole === 'TRABAJADOR' && !isTemporaryBoss ? 'my_vacations' : 'all';
     }
-    if ((activeRole === 'TRABAJADOR' || activeRole === 'EMPLOYEE') && !isTemporaryBoss) return 'my_vacations';
+    if (activeRole === 'TRABAJADOR' && !isTemporaryBoss) return 'my_vacations';
     return 'all';
   });
 
@@ -151,13 +152,13 @@ export const VacationsModule: React.FC<VacationsModuleProps> = ({
     } else if (activeView === 'vacations_approvals') {
       setShowProfileRequestModal(false);
       setActiveTab(
-        activeRole === 'JEFE' || activeRole === 'SUPERVISOR' || activeRole === 'DIRECTOR_GENERAL'
+        activeRole === 'JEFE_AREA' || activeRole === 'DIRECTOR_DEPENDENCIA'
           ? 'boss_approvals'
           : 'hr_approvals'
       );
     } else if (activeView === 'vacations_requests') {
       setShowProfileRequestModal(false);
-      if (activeRole === 'TRABAJADOR' || activeRole === 'EMPLOYEE') {
+      if (activeRole === 'TRABAJADOR') {
         setActiveTab('my_vacations');
       } else {
         setActiveTab('all');

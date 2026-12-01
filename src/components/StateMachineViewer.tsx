@@ -12,49 +12,49 @@ export const StateMachineViewer: React.FC = () => {
     {
       from: 'DRAFT',
       action: 'Enviar Solicitud',
-      role: 'EMPLOYEE',
+      role: 'TRABAJADOR',
       to: 'PENDING_BOSS',
-      condition: 'Empleado completa motivo, fecha y horas estimadas.',
+      condition: 'Trabajador completa motivo, fecha y horas estimadas.',
     },
     {
       from: 'PENDING_BOSS',
       action: 'Otorgar VoBo',
-      role: 'SUPERVISOR',
+      role: 'JEFE_AREA',
       to: 'PENDING_HR',
-      condition: 'Jefe Inmediato valida carga operativa de la jornada y firma.',
+      condition: 'Jefe de Área valida carga operativa de la jornada y firma.',
     },
     {
       from: 'PENDING_BOSS',
       action: 'Rechazar Papeleta',
-      role: 'SUPERVISOR',
+      role: 'JEFE_AREA',
       to: 'REJECTED',
-      condition: 'Jefe Inmediato rechaza solicitud con comentario explicativo.',
+      condition: 'Jefe de Área rechaza solicitud con comentario explicativo.',
     },
     {
       from: 'PENDING_HR',
       action: 'Aprobación Institucional',
-      role: 'HR_ADMIN',
+      role: 'RRHH',
       to: 'APPROVED',
       condition: 'RRHH verifica saldo legal de permisos y otorga visado final.',
     },
     {
       from: 'PENDING_HR',
       action: 'Rechazar Papeleta',
-      role: 'HR_ADMIN',
+      role: 'RRHH',
       to: 'REJECTED',
       condition: 'RRHH identifica inconsistencias o falta de justificación.',
     },
     {
       from: 'APPROVED',
       action: 'Marcar Salida Real',
-      role: 'SECURITY_GUARD',
+      role: 'VIGILANCIA',
       to: 'IN_OUTING',
       condition: 'Vigilante registra hora física de salida en garita.',
     },
     {
       from: 'IN_OUTING',
       action: 'Marcar Retorno Real',
-      role: 'SECURITY_GUARD',
+      role: 'VIGILANCIA',
       to: 'COMPLETED',
       condition: 'Vigilante registra hora física de reingreso a la empresa.',
     },
@@ -144,7 +144,7 @@ export const StateMachineViewer: React.FC = () => {
           <div className="flex flex-wrap gap-2 mb-4">
             {activeSimState === 'DRAFT' && (
               <button
-                onClick={() => handleSimStep('PENDING_BOSS', 'Enviar Solicitud', 'EMPLEADO')}
+                onClick={() => handleSimStep('PENDING_BOSS', 'Enviar Solicitud', 'TRABAJADOR')}
                 className="px-3 py-1.5 text-xs font-medium bg-amber-600 hover:bg-amber-500 text-white rounded-lg transition-all shadow-sm flex items-center gap-1.5"
               >
                 <UserCheck className="w-3.5 h-3.5" />
@@ -155,14 +155,14 @@ export const StateMachineViewer: React.FC = () => {
             {activeSimState === 'PENDING_BOSS' && (
               <>
                 <button
-                  onClick={() => handleSimStep('PENDING_HR', 'Otorgar VoBo Jefe', 'SUPERVISOR')}
+                  onClick={() => handleSimStep('PENDING_HR', 'Otorgar VoBo Jefe', 'JEFE_AREA')}
                   className="px-3 py-1.5 text-xs font-medium bg-indigo-600 hover:bg-indigo-500 text-white rounded-lg transition-all shadow-sm flex items-center gap-1.5"
                 >
                   <CheckCircle2 className="w-3.5 h-3.5" />
                   <span>Otorgar VoBo &rarr; PENDING_HR</span>
                 </button>
                 <button
-                  onClick={() => handleSimStep('REJECTED', 'Rechazar por Carga Operativa', 'SUPERVISOR')}
+                  onClick={() => handleSimStep('REJECTED', 'Rechazar por Carga Operativa', 'JEFE_AREA')}
                   className="px-3 py-1.5 text-xs font-medium bg-rose-600 hover:bg-rose-500 text-white rounded-lg transition-all shadow-sm flex items-center gap-1.5"
                 >
                   <XCircle className="w-3.5 h-3.5" />
@@ -174,14 +174,14 @@ export const StateMachineViewer: React.FC = () => {
             {activeSimState === 'PENDING_HR' && (
               <>
                 <button
-                  onClick={() => handleSimStep('APPROVED', 'Aprobación Final RRHH', 'HR_ADMIN')}
+                  onClick={() => handleSimStep('APPROVED', 'Aprobación Final RRHH', 'RRHH')}
                   className="px-3 py-1.5 text-xs font-medium bg-emerald-600 hover:bg-emerald-500 text-white rounded-lg transition-all shadow-sm flex items-center gap-1.5"
                 >
                   <ShieldCheck className="w-3.5 h-3.5" />
                   <span>Aprobar RRHH &rarr; APPROVED</span>
                 </button>
                 <button
-                  onClick={() => handleSimStep('REJECTED', 'Rechazar RRHH', 'HR_ADMIN')}
+                  onClick={() => handleSimStep('REJECTED', 'Rechazar RRHH', 'RRHH')}
                   className="px-3 py-1.5 text-xs font-medium bg-rose-600 hover:bg-rose-500 text-white rounded-lg transition-all shadow-sm flex items-center gap-1.5"
                 >
                   <XCircle className="w-3.5 h-3.5" />
@@ -192,7 +192,7 @@ export const StateMachineViewer: React.FC = () => {
 
             {activeSimState === 'APPROVED' && (
               <button
-                onClick={() => handleSimStep('IN_OUTING', 'Registrar Salida Garita (10:32)', 'SECURITY_GUARD')}
+                onClick={() => handleSimStep('IN_OUTING', 'Registrar Salida Garita (10:32)', 'VIGILANCIA')}
                 className="px-3 py-1.5 text-xs font-medium bg-cyan-600 hover:bg-cyan-500 text-white rounded-lg transition-all shadow-sm flex items-center gap-1.5"
               >
                 <ArrowRight className="w-3.5 h-3.5" />
@@ -202,7 +202,7 @@ export const StateMachineViewer: React.FC = () => {
 
             {activeSimState === 'IN_OUTING' && (
               <button
-                onClick={() => handleSimStep('COMPLETED', 'Registrar Retorno Garita (11:55)', 'SECURITY_GUARD')}
+                onClick={() => handleSimStep('COMPLETED', 'Registrar Retorno Garita (11:55)', 'VIGILANCIA')}
                 className="px-3 py-1.5 text-xs font-medium bg-purple-600 hover:bg-purple-500 text-white rounded-lg transition-all shadow-sm flex items-center gap-1.5"
               >
                 <CheckCircle2 className="w-3.5 h-3.5" />

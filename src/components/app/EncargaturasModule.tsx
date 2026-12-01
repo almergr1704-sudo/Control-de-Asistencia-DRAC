@@ -141,8 +141,11 @@ export const EncargaturasModule: React.FC<EncargaturasModuleProps> = ({
   const [formObservaciones, setFormObservaciones] = useState('');
   const [formError, setFormError] = useState<string | null>(null);
 
-  // Active user / permissions
-  const canManage = activeRole === 'ADMIN_GENERAL' || activeRole === 'HR_ADMIN' || activeRole === 'JEFE_RRHH';
+  const canManage =
+    activeRole === 'SUPER_ADMIN' ||
+    activeRole === 'ADMINISTRADOR_SISTEMA' ||
+    activeRole === 'RRHH' ||
+    activeRole === 'JEFE_RRHH';
 
   // Compute live status for list
   const processedEncargaturas = useMemo(() => {
@@ -315,9 +318,9 @@ export const EncargaturasModule: React.FC<EncargaturasModuleProps> = ({
         e.active &&
         e.direccion_organo_id === selectedDirId &&
         (e.is_jefe_director ||
-          e.role === 'JEFE' ||
+          e.role === 'JEFE_AREA' ||
           e.role === 'JEFE_RRHH' ||
-          e.role === 'DIRECTOR_GENERAL' ||
+          e.role === 'DIRECTOR_DEPENDENCIA' ||
           (e.position && (e.position.toUpperCase().includes('DIRECTOR') || e.position.toUpperCase().includes('JEFE'))))
     );
 
@@ -345,9 +348,9 @@ export const EncargaturasModule: React.FC<EncargaturasModuleProps> = ({
         e.active &&
         e.direccion_organo_id === dir.id &&
         (e.is_jefe_director ||
-          e.role === 'JEFE' ||
+          e.role === 'JEFE_AREA' ||
           e.role === 'JEFE_RRHH' ||
-          e.role === 'DIRECTOR_GENERAL' ||
+          e.role === 'DIRECTOR_DEPENDENCIA' ||
           (e.position && (e.position.toUpperCase().includes('DIRECTOR') || e.position.toUpperCase().includes('JEFE'))))
     ) || employees.find((e) => e.active && e.direccion_organo_id === dir.id);
 
@@ -379,10 +382,9 @@ export const EncargaturasModule: React.FC<EncargaturasModuleProps> = ({
         const roles = getEmployeeAssignedRoles(emp);
         const isJefeInmediato =
           Boolean(emp.is_jefe_director) ||
-          roles.includes('JEFE') ||
+          roles.includes('JEFE_AREA') ||
           roles.includes('JEFE_RRHH') ||
-          roles.includes('DIRECTOR_GENERAL') ||
-          roles.includes('SUPERVISOR') ||
+          roles.includes('DIRECTOR_DEPENDENCIA') ||
           (emp.position &&
             (emp.position.toUpperCase().includes('DIRECTOR') ||
               emp.position.toUpperCase().includes('JEFE') ||
@@ -396,10 +398,9 @@ export const EncargaturasModule: React.FC<EncargaturasModuleProps> = ({
         const isOtherBoss =
           !isSameUnit &&
           (Boolean(emp.is_jefe_director) ||
-            roles.includes('JEFE') ||
+            roles.includes('JEFE_AREA') ||
             roles.includes('JEFE_RRHH') ||
-            roles.includes('DIRECTOR_GENERAL') ||
-            roles.includes('SUPERVISOR') ||
+            roles.includes('DIRECTOR_DEPENDENCIA') ||
             (emp.position &&
               (emp.position.toUpperCase().includes('DIRECTOR') ||
                 emp.position.toUpperCase().includes('JEFE') ||
@@ -614,7 +615,7 @@ export const EncargaturasModule: React.FC<EncargaturasModuleProps> = ({
       status: 'PENDIENTE',
       papeletas_approved_count: 0,
       observaciones: formObservaciones.trim(),
-      created_by: activeRole === 'HR_ADMIN' ? 'Jefe de Recursos Humanos' : 'Administrador General DRAC',
+      created_by: activeRole === 'RRHH' || activeRole === 'JEFE_RRHH' ? 'Recursos Humanos DRAC' : 'Administrador del Sistema DRAC',
     });
 
     setShowNewWizardModal(false);

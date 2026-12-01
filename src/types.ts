@@ -4,17 +4,15 @@
  */
 
 export type RoleType =
-  | 'ADMIN_GENERAL'
-  | 'TRABAJADOR'
-  | 'JEFE'
+  | 'SUPER_ADMIN'
+  | 'ADMINISTRADOR_SISTEMA'
   | 'JEFE_RRHH'
-  | 'VIGILANCIA'
-  | 'DIRECTOR_GENERAL'
+  | 'RRHH'
+  | 'DIRECTOR_DEPENDENCIA'
+  | 'JEFE_AREA'
   | 'CONTROL_ASISTENCIA'
-  | 'EMPLOYEE'
-  | 'SUPERVISOR'
-  | 'HR_ADMIN'
-  | 'SECURITY_GUARD';
+  | 'VIGILANCIA'
+  | 'TRABAJADOR';
 
 export type DependenciaType = 'SEDE_CENTRAL' | 'AGENCIA_AGRARIA';
 
@@ -546,6 +544,44 @@ export interface DispositivoZkTeco {
   last_modified_at?: string;
   updated_at?: string;
   config_version?: number;
+  habilitado?: boolean;
+  adms_habilitado?: boolean;
+  ips_permitidas?: string[];
+  modo_captura?: 'TCP_POLLING' | 'ADMS_PUSH' | 'HIBRIDO';
+  colector_asignado_id?: string | null;
+  colector_lease_expira_en?: string | null;
+}
+
+export interface AdmsRejectedEvent {
+  id: string;
+  device_sn?: string | null;
+  ip_origen?: string | null;
+  endpoint?: string | null;
+  motivo: string;
+  detalle?: string | null;
+  payload_muestra?: string | null;
+  payload_bytes?: number;
+  created_at: string;
+}
+
+export interface ReglasAsistenciaConfig {
+  id: string;
+  nombre: string;
+  rebote_minutos: number;
+  salida_criterio: 'PRIMERA' | 'ULTIMA';
+  tolerancia_entrada_min: number;
+  tolerancia_salida_min: number;
+  redondeo_modo: 'NINGUNO' | 'HACIA_ARRIBA' | 'HACIA_ABAJO' | 'MAS_CERCANO';
+  redondeo_minutos: number;
+  ventanas_default_json?: {
+    entry_before_min?: number;
+    entry_after_min?: number;
+    exit_before_min?: number;
+    exit_after_min?: number;
+  };
+  activo?: boolean;
+  updated_at?: string;
+  updated_by?: string | null;
 }
 
 export interface BioTimeConfig {
@@ -643,9 +679,13 @@ export interface ZkSyncBatchResult {
 }
 
 export type PunchValidationStatus = 'VALIDA' | 'RECHAZADA_DEPENDENCIA' | 'EXCEPCION_AUTORIZADA' | 'PENDIENTE_IDENTIFICACION';
+export type PunchValidityStatus = 'VALIDA' | 'DESCARTADA' | 'PENDIENTE' | 'PENDIENTE_REVISION';
+export type PunchWindowType = 'ENTRADA_T1' | 'SALIDA_T1' | 'ENTRADA_T2' | 'SALIDA_T2';
+export type PunchVinculoEstado = 'VINCULADO' | 'SIN_VINCULAR';
 
 export interface MarcacionRaw {
   id: string;
+  seq_id?: number;
   device_id: string;
   device_sn?: string;
   device_name: string;
@@ -656,7 +696,7 @@ export interface MarcacionRaw {
   employee_name?: string;
   employee_dependencia_tipo?: DependenciaType;
   employee_dependencia_name?: string;
-  timestamp: string; // "2026-08-12 08:03:12"
+  timestamp: string; // "2026-08-12 08:03:12" or ISO UTC
   punch_type: 'CHECK_IN' | 'CHECK_OUT' | 'BREAK_OUT' | 'BREAK_IN' | 'AUTO';
   punch_state?: number;
   verify_mode: 'FINGERPRINT' | 'FACE' | 'PALM' | 'CARD' | 'PASSWORD';
@@ -666,6 +706,11 @@ export interface MarcacionRaw {
   validation_status?: PunchValidationStatus;
   rejection_reason?: string;
   authorization_id?: string;
+  estado_validez?: PunchValidityStatus;
+  motivo_descarte?: string | null;
+  ventana_asignada?: PunchWindowType | null;
+  recalculada_en?: string | null;
+  vinculo_estado?: PunchVinculoEstado;
   
   // Compatibilidad y auditoría de sincronización + enriquecimiento oficial DRAC
   employee_id?: string | null;
@@ -1027,38 +1072,84 @@ export interface AuditLog {
   result?: 'SUCCESS' | 'ERROR' | 'WARNING';
 }
 
-export interface SupabaseConfigStatus {
-  connected: boolean;
-  sourceOfTruth: 'SUPABASE_POSTGRESQL' | 'LOCAL_HYBRID';
-  supabaseUrl: string;
-  configuredClients: {
-    webVercel: boolean;
-    desktopApp: boolean;
-    zkAgent: boolean;
+export interface CollectorInfo {
+  id: string;
+  nombre: string;
+  sede_dependencia_id?: string | null;
+  token_prefix: string;
+  activo: boolean;
+  revoked_at?: string | null;
+  last_seen_at?: string | null;
+  last_ip?: string | null;
+  app_version?: string | null;
+  created_by?: string | null;
+  created_at?: string;
+}
+
+export interface SyncStatusResponse {
+  success: boolean;
+  dev_mode_no_db: boolean;
+  warning?: string;
+  last_punch_at: string | null;
+  online_devices_count: number;
+  total_devices_count: number;
+  devices: DispositivoZkTeco[];
+  collectors_active: CollectorInfo[];
+}
+
+export interface CollectorConfigPublic {
+  apiBaseUrl: string;
+  pollIntervalSec: number;
+  overlapMinutes: number;
+  disconnectAlertMinutes: number;
+  autoStartWindows: boolean;
+  hasCollectorToken: boolean;
+  tokenPersisted: boolean;
+  safeStorageAvailable: boolean;
+  updatedAt?: string | null;
+}
+
+export interface CollectorDeviceStatus {
+  id: string;
+  serial_number: string;
+  name: string;
+  ip_address: string;
+  port: number;
+  status: 'ONLINE' | 'OFFLINE' | 'IDLE' | 'INACTIVO';
+  consecutive_failures: number;
+  disconnected_since?: string | null;
+  last_poll_at?: string | null;
+  last_success_at?: string | null;
+  last_punches_read: number;
+  last_error?: string | null;
+  last_timestamp_utc?: string | null;
+  last_timestamp_lima?: string | null;
+  device_time_lima?: string | null;
+  drift_seconds?: number | null;
+  drift_exceeded: boolean;
+  source_used?: string | null;
+}
+
+export interface CollectorStatusSnapshot {
+  running: boolean;
+  tokenRevoked: boolean;
+  lastError?: string | null;
+  lastErrorCode?: string | null;
+  recoveryMessage?: string | null;
+  lastSuccessUploadAt?: string | null;
+  lastHeartbeatAt?: string | null;
+  config: CollectorConfigPublic;
+  outbox: {
+    sizeBytes: number;
+    maxBytes: number;
+    sizeWarning: boolean;
+    sizeCritical: boolean;
+    pendingCount: number;
+    sentCount: number;
+    quarantinedCount: number;
+    quarantinedBatchesCount: number;
   };
-  tablesCount: {
-    trabajadores: number;
-    dependencias: number;
-    direcciones: number;
-    areas_oficinas: number;
-    horarios: number;
-    turnos: number;
-    papeletas: number;
-    vacaciones: number;
-    encargaturas: number;
-    dispositivos_zkteco: number;
-    usuarios_reloj?: number;
-    marcaciones_raw: number;
-    asistencias: number;
-    auditoria: number;
-  };
-  rlsPoliciesActive: boolean;
-  centralDracSequenceActive: boolean;
-  lastSyncTimestamp?: string;
-  schemaReady?: boolean;
-  cloudSyncCount?: number;
-  isPlaceholder?: boolean;
-  error?: string | null;
+  devices: CollectorDeviceStatus[];
 }
 
 export type DeviceUserLinkStatus =
@@ -1128,6 +1219,10 @@ export interface BiometricDeviceUser {
   linked_by?: string | null;
   linked_at?: string | null;
   unlinked_at?: string | null;
+  vigente_desde?: string | null;
+  vigente_hasta?: string | null;
+  migrado_desde_sn?: string | null;
+  migrado_en?: string | null;
   updated_at: string;
 }
 
@@ -1335,7 +1430,7 @@ export interface BioTimeDownloadResult {
   timestamp?: string;
 }
 
-// Aliases for unified Supabase PostgreSQL schema
+// Aliases para esquema PostgreSQL centralizado
 export type Papeleta = PapeletaSalida;
 export type RawPunch = MarcacionRaw;
 
@@ -1554,6 +1649,14 @@ declare global {
       getAsignaciones?: () => Promise<AsignacionHorario[]>;
       saveAsignacion?: (asignacion: AsignacionHorario) => Promise<{ success: boolean; data?: AsignacionHorario; message?: string }>;
       deleteAsignacion?: (id: string) => Promise<{ success: boolean; message?: string }>;
+      getCollectorConfig?: () => Promise<{ success: boolean; config?: CollectorConfigPublic; message?: string }>;
+      saveCollectorConfig?: (config: Partial<CollectorConfigPublic> & { collectorToken?: string; clearToken?: boolean }) => Promise<{ success: boolean; config?: CollectorConfigPublic; warning?: string | null; message?: string }>;
+      getCollectorStatus?: () => Promise<{ success: boolean; status?: CollectorStatusSnapshot; message?: string }>;
+      flushCollectorOutbox?: () => Promise<{ success: boolean; result?: any; status?: CollectorStatusSnapshot; message?: string }>;
+      syncDeviceClock?: (deviceIdOrSn: string) => Promise<{ success: boolean; synced_time_lima?: string; message?: string }>;
+      retryCollectorQuarantine?: () => Promise<{ success: boolean; restored?: number; status?: CollectorStatusSnapshot; message?: string }>;
+      onCollectorNewPunches?: (callback: (punches: MarcacionRaw[]) => void) => () => void;
+      onCollectorStatus?: (callback: (status: CollectorStatusSnapshot) => void) => () => void;
     };
     __DRAC_DESKTOP_CLIENT__?: boolean;
   }

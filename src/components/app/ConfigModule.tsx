@@ -15,7 +15,7 @@ import {
 } from 'lucide-react';
 import { PasswordPolicy, SecurityConfig } from '../../types';
 import { DEFAULT_SECURITY_CONFIG } from '../../utils/userAuthUtils';
-import { SupabaseSyncSection } from './SupabaseSyncSection';
+import { CollectorSyncPanel } from './CollectorSyncPanel';
 
 interface ConfigModuleProps {
   securityConfig?: SecurityConfig;
@@ -26,7 +26,7 @@ export const ConfigModule: React.FC<ConfigModuleProps> = ({
   securityConfig = DEFAULT_SECURITY_CONFIG,
   onSaveSecurityConfig,
 }) => {
-  const [activeTab, setActiveTab] = useState<'INSTITUTIONAL' | 'SECURITY' | 'SUPABASE_DATABASE'>('SUPABASE_DATABASE');
+  const [activeTab, setActiveTab] = useState<'INSTITUTIONAL' | 'SECURITY' | 'POSTGRES_COLLECTORS'>('POSTGRES_COLLECTORS');
 
 
   // Institutional states
@@ -95,15 +95,15 @@ export const ConfigModule: React.FC<ConfigModuleProps> = ({
       {/* Navigation tabs */}
       <div className="bg-[#090A0D] border border-slate-800 rounded-lg p-1.5 flex flex-wrap gap-1">
         <button
-          onClick={() => setActiveTab('SUPABASE_DATABASE')}
+          onClick={() => setActiveTab('POSTGRES_COLLECTORS')}
           className={`px-3.5 py-1.5 text-xs font-semibold rounded transition-all flex items-center gap-1.5 ${
-            activeTab === 'SUPABASE_DATABASE'
+            activeTab === 'POSTGRES_COLLECTORS'
               ? 'bg-indigo-600 text-white shadow-sm'
               : 'text-slate-400 hover:text-white hover:bg-slate-800/50'
           }`}
         >
           <Database className="w-3.5 h-3.5 text-indigo-400" />
-          <span>Base de Datos Central Supabase (Web + Desktop)</span>
+          <span>PostgreSQL &amp; Colectores Biométricos</span>
         </button>
         <button
           onClick={() => setActiveTab('SECURITY')}
@@ -138,8 +138,8 @@ export const ConfigModule: React.FC<ConfigModuleProps> = ({
         </div>
       )}
 
-      {/* TAB 0: SUPABASE UNIFIED POSTGRESQL DATABASE */}
-      {activeTab === 'SUPABASE_DATABASE' && <SupabaseSyncSection />}
+      {/* TAB 0: POSTGRESQL CENTRAL & BIOMETRIC COLLECTORS */}
+      {activeTab === 'POSTGRES_COLLECTORS' && <CollectorSyncPanel />}
 
 
       {/* TAB 1: SECURITY & PASSWORD POLICIES */}
@@ -173,7 +173,7 @@ export const ConfigModule: React.FC<ConfigModuleProps> = ({
               <strong>2. Primer Ingreso Obligatorio:</strong> Al acceder al sistema por primera vez, el sistema bloqueará el acceso hasta que el trabajador establezca su nueva contraseña personal, momento en el cual <strong>se aplicarán y exigirán estrictamente las reglas configuradas a continuación</strong>.
             </p>
             <p className="text-amber-300 text-[11px] leading-relaxed">
-              <strong>3. Almacenamiento Seguro:</strong> Ninguna contraseña se guarda en texto plano. Se procesan mediante funciones criptográficas unidireccionales (SHA-256 + Salt dinámico).
+              <strong>3. Almacenamiento Seguro:</strong> Ninguna contraseña se guarda en texto plano. Se procesan en el servidor mediante derivación criptográfica unidireccional (scrypt + Salt dinámico aleatorio).
             </p>
           </div>
 

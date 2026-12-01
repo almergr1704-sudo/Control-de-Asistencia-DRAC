@@ -37,6 +37,8 @@ const COMMANDS = {
   CMD_SET_USER: 8,
   CMD_USER_WRQ: 8,
   CMD_DELETE_USER: 18,
+  CMD_GET_TIME: 201,
+  CMD_SET_TIME: 202,
   CMD_GET_FREE_SIZES: 1040,
   CMD_ACK_OK: 2000,
   CMD_ACK_ERROR: 2001,
@@ -118,15 +120,63 @@ function createRawHeader(cmd, sessionId, replyId, data = '') {
   return payload;
 }
 
+// Utilidad explícita de zona horaria America/Lima (UTC-05:00 sin horario de verano)
+function formatDateInLimaWallClock(dateObj) {
+  if (!(dateObj instanceof Date) || Number.isNaN(dateObj.getTime())) return '';
+  try {
+    const parts = new Intl.DateTimeFormat('en-CA', {
+      timeZone: 'America/Lima',
+      year: 'numeric',
+      month: '2-digit',
+      day: '2-digit',
+      hour: '2-digit',
+      minute: '2-digit',
+      second: '2-digit',
+      hour12: false,
+    }).formatToParts(dateObj);
+    const map = {};
+    for (const p of parts) map[p.type] = p.value;
+    const hr = map.hour === '24' ? '00' : map.hour;
+    return `${map.year}-${map.month}-${map.day} ${hr}:${map.minute}:${map.second}`;
+  } catch (_) {
+    const limaMs = dateObj.getTime() - 5 * 3600 * 1000;
+    return new Date(limaMs).toISOString().replace('T', ' ').substring(0, 19);
+  }
+}
+
+function limaWallClockToUtcIso(wallStr) {
+  const s = String(wallStr || '').trim();
+  if (!s) return null;
+  if (/^\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}:\d{2}$/.test(s)) {
+    const d = new Date(`${s.replace(' ', 'T')}-05:00`);
+    return Number.isNaN(d.getTime()) ? null : d.toISOString();
+  }
+  const d = new Date(s.includes('T') || s.endsWith('Z') || /[+-]\d{2}:\d{2}$/.test(s) ? s : `${s.replace(' ', 'T')}-05:00`);
+  return Number.isNaN(d.getTime()) ? null : d.toISOString();
+}
+
+function encodeZkTime(dateObj = new Date()) {
+  const wall = formatDateInLimaWallClock(dateObj instanceof Date ? dateObj : new Date(dateObj));
+  const m = wall.match(/^(\d{4})-(\d{2})-(\d{2}) (\d{2}):(\d{2}):(\d{2})$/);
+  if (!m) return 0;
+  const year = Number(m[1]);
+  const month = Number(m[2]);
+  const day = Number(m[3]);
+  const hour = Number(m[4]);
+  const minute = Number(m[5]);
+  const second = Number(m[6]);
+  return (((year - 2000) * 12 * 31 + (month - 1) * 31 + (day - 1)) * 24 * 60 * 60) + (hour * 3600) + (minute * 60) + second;
+}
+
 // Decodificador universal de fecha y hora ZKTeco (soporta packed 32-bit time y standard Unix timestamp)
 // NUNCA inventar fecha actual si el valor binario es inválido o vacío
 function decodeZkTime(t) {
   if (!t || isNaN(t)) return '';
-  // Timestamp Unix estándar
+  // Timestamp Unix estándar -> convertir explícitamente a hora local America/Lima
   if (t > 1500000000 && t < 2200000000) {
-    return new Date(t * 1000).toISOString().replace('T', ' ').substring(0, 19);
+    return formatDateInLimaWallClock(new Date(t * 1000));
   }
-  // Algoritmo packed 32-bit time ZKTeco
+  // Algoritmo packed 32-bit time ZKTeco (hora local del reloj sin zona)
   try {
     let second = t % 60;
     t = Math.floor(t / 60);
@@ -151,6 +201,7 @@ function formatLocalTimestamp(val) {
   if (!val) return '';
   if (val instanceof Date) {
     if (Number.isNaN(val.getTime())) return '';
+    // node-zklib construye Date usando getters locales del reloj (wall-clock); conservamos los componentes locales tal cual
     const pad = (n) => String(n).padStart(2, '0');
     return `${val.getFullYear()}-${pad(val.getMonth() + 1)}-${pad(val.getDate())} ${pad(val.getHours())}:${pad(val.getMinutes())}:${pad(val.getSeconds())}`;
   }
@@ -313,13 +364,34 @@ class ZKLibTCP {
 
   async getTime() {
     try {
+      const binReply = await this.executeCmd(COMMANDS.CMD_GET_TIME, '');
+      if (binReply && binReply.length >= 12) {
+        const respCmd = binReply.readUInt16LE(0);
+        if (respCmd === COMMANDS.CMD_ACK_OK || respCmd === COMMANDS.CMD_ACK_DATA) {
+          const packed = binReply.readUInt32LE(8);
+          const wall = decodeZkTime(packed);
+          const utcIso = limaWallClockToUtcIso(wall);
+          if (utcIso) return new Date(utcIso);
+        }
+      }
       const reply = await this.executeCmd(COMMANDS.CMD_DEVICE, '~Time\0');
       if (reply && reply.length > 8) {
-        const text = reply.slice(8).toString('ascii').trim();
-        if (text && !isNaN(Date.parse(text))) return new Date(text);
+        const text = reply.slice(8).toString('ascii').replace(/[\x00-\x1F\x7F-\x9F]/g, '').trim();
+        const utcIso = limaWallClockToUtcIso(text);
+        if (utcIso) return new Date(utcIso);
       }
     } catch (_) {}
-    return new Date();
+    return null;
+  }
+
+  async setTime(dateObj = new Date()) {
+    const packed = encodeZkTime(dateObj);
+    if (!packed) return false;
+    const buf = Buffer.alloc(4);
+    buf.writeUInt32LE(packed >>> 0, 0);
+    const reply = await this.executeCmd(COMMANDS.CMD_SET_TIME, buf);
+    const code = reply && reply.length >= 2 ? reply.readUInt16LE(0) : 0;
+    return code === COMMANDS.CMD_ACK_OK;
   }
 
   async getUsers() {
@@ -1558,6 +1630,18 @@ async function readZkDevicePunches(
               .filter(Boolean);
 
             if (formatted.length > 0) {
+              let deviceTimeInfo = {};
+              try {
+                const tRes = await getZkDeviceTime(cleanIp, testPort, 1800, numericCommKey);
+                if (tRes && tRes.success) {
+                  deviceTimeInfo = {
+                    device_time_utc: tRes.device_time_utc,
+                    device_time_lima: tRes.device_time_lima,
+                    drift_seconds: tRes.drift_seconds,
+                    drift_exceeded: Boolean(tRes.drift_exceeded),
+                  };
+                }
+              } catch (_) {}
               return {
                 success: true,
                 status: 'PUNCHES_RECEIVED',
@@ -1570,6 +1654,7 @@ async function readZkDevicePunches(
                 latency_ms: latency,
                 users_in_clock: detectedUsersCount,
                 total_clock_punches: formatted.length,
+                ...deviceTimeInfo,
                 punches: formatted,
                 timestamp: new Date().toISOString(),
               };
@@ -1623,6 +1708,22 @@ async function readZkDevicePunches(
           const usersRes = await withTimeout(zkInstance.getUsers(), 3000, 'Timeout getUsers');
           if (usersRes && Array.isArray(usersRes.data)) detectedUsersCount = usersRes.data.length;
           else if (Array.isArray(usersRes)) detectedUsersCount = usersRes.length;
+        }
+      } catch (_) {}
+
+      let deviceTimeInfo = {};
+      try {
+        if (typeof zkInstance.getTime === 'function') {
+          const dt = await withTimeout(zkInstance.getTime(), 1500, 'Timeout getTime');
+          if (dt && !Number.isNaN(dt.getTime())) {
+            const driftSeconds = Math.round((dt.getTime() - Date.now()) / 1000);
+            deviceTimeInfo = {
+              device_time_utc: dt.toISOString(),
+              device_time_lima: formatDateInLimaWallClock(dt),
+              drift_seconds: driftSeconds,
+              drift_exceeded: Math.abs(driftSeconds) > 120,
+            };
+          }
         }
       } catch (_) {}
 
@@ -1703,6 +1804,7 @@ async function readZkDevicePunches(
           latency_ms: latency,
           users_in_clock: detectedUsersCount,
           total_clock_punches: formattedPunches.length,
+          ...deviceTimeInfo,
           punches: formattedPunches,
           timestamp: new Date().toISOString(),
         };
@@ -1721,6 +1823,7 @@ async function readZkDevicePunches(
         latency_ms: latency,
         users_in_clock: detectedUsersCount,
         total_clock_punches: 0,
+        ...deviceTimeInfo,
         punches: [],
         timestamp: new Date().toISOString(),
       };
@@ -4140,6 +4243,122 @@ async function setZkDeviceUserName(options = {}) {
   };
 }
 
+/**
+ * Consulta la hora actual del reloj biométrico y calcula la deriva respecto a la hora oficial del sistema/Lima.
+ */
+async function getZkDeviceTime(ip, port = 7496, timeoutMs = 3000, commKey = 0) {
+  const cleanIp = String(ip || '').trim();
+  const targetPort = Number(port) || 7496;
+  const numericCommKey = Number(commKey) || 0;
+  const timeout = Math.min(6000, Math.max(1500, Number(timeoutMs) || 3000));
+  if (!isValidIpv4(cleanIp)) {
+    return { success: false, message: `IP inválida: ${cleanIp}` };
+  }
+
+  const candidatePorts = [targetPort, 4370].filter((p, idx, arr) => p > 0 && arr.indexOf(p) === idx);
+  let lastError = null;
+  for (const testPort of candidatePorts) {
+    let tcpZk = null;
+    try {
+      tcpZk = new ZKLibTCP(cleanIp, testPort, timeout);
+      await withTimeout(tcpZk.createSocket(), timeout, `Timeout socket ${cleanIp}:${testPort}`);
+      const reply = await withTimeout(tcpZk.executeCmd(COMMANDS.CMD_CONNECT, ''), timeout, 'Timeout CMD_CONNECT');
+      const responseCode = reply && reply.length >= 2 ? reply.readUInt16LE(0) : 0;
+      const sessionId = tcpZk.sessionId || (reply && reply.length >= 6 ? reply.readUInt16LE(4) : 0);
+      if (responseCode === COMMANDS.CMD_ACK_UNAUTH || numericCommKey > 0) {
+        const authPacket = makeCommkey(numericCommKey, sessionId);
+        const authReply = await withTimeout(tcpZk.executeCmd(COMMANDS.CMD_AUTH, authPacket), timeout, 'Timeout CMD_AUTH');
+        const authCode = authReply && authReply.length >= 2 ? authReply.readUInt16LE(0) : 0;
+        if (authCode !== COMMANDS.CMD_ACK_OK) {
+          throw new Error(`CommKey rechazada (${numericCommKey})`);
+        }
+      }
+      const deviceDate = await withTimeout(tcpZk.getTime(), timeout, 'Timeout CMD_GET_TIME');
+      await tcpZk.disconnect();
+      if (!deviceDate || Number.isNaN(deviceDate.getTime())) {
+        return { success: false, message: 'El reloj no devolvió una hora válida.' };
+      }
+      const now = new Date();
+      const driftSeconds = Math.round((deviceDate.getTime() - now.getTime()) / 1000);
+      return {
+        success: true,
+        ip: cleanIp,
+        port: testPort,
+        device_time_utc: deviceDate.toISOString(),
+        device_time_lima: formatDateInLimaWallClock(deviceDate),
+        reference_time_lima: formatDateInLimaWallClock(now),
+        drift_seconds: driftSeconds,
+        drift_exceeded: Math.abs(driftSeconds) > 120,
+      };
+    } catch (err) {
+      lastError = err;
+      if (tcpZk) {
+        try { await tcpZk.disconnect(); } catch (_) {}
+      }
+    }
+  }
+  return {
+    success: false,
+    message: `No se pudo leer la hora del reloj (${cleanIp}): ${lastError?.message || 'sin respuesta'}`,
+  };
+}
+
+/**
+ * Sincroniza la hora interna del reloj biométrico ZKTeco a la hora oficial de America/Lima.
+ */
+async function setZkDeviceTime(ip, port = 7496, timeoutMs = 4000, commKey = 0, targetDate = new Date()) {
+  const cleanIp = String(ip || '').trim();
+  const targetPort = Number(port) || 7496;
+  const numericCommKey = Number(commKey) || 0;
+  const timeout = Math.min(8000, Math.max(1500, Number(timeoutMs) || 4000));
+  if (!isValidIpv4(cleanIp)) {
+    return { success: false, message: `IP inválida: ${cleanIp}` };
+  }
+
+  const syncDate = targetDate instanceof Date ? targetDate : new Date(targetDate || Date.now());
+  const candidatePorts = [targetPort, 4370].filter((p, idx, arr) => p > 0 && arr.indexOf(p) === idx);
+  let lastError = null;
+
+  for (const testPort of candidatePorts) {
+    let tcpZk = null;
+    try {
+      tcpZk = new ZKLibTCP(cleanIp, testPort, timeout);
+      await withTimeout(tcpZk.createSocket(), timeout, `Timeout socket ${cleanIp}:${testPort}`);
+      const reply = await withTimeout(tcpZk.executeCmd(COMMANDS.CMD_CONNECT, ''), timeout, 'Timeout CMD_CONNECT');
+      const responseCode = reply && reply.length >= 2 ? reply.readUInt16LE(0) : 0;
+      const sessionId = tcpZk.sessionId || (reply && reply.length >= 6 ? reply.readUInt16LE(4) : 0);
+      if (responseCode === COMMANDS.CMD_ACK_UNAUTH || numericCommKey > 0) {
+        const authPacket = makeCommkey(numericCommKey, sessionId);
+        const authReply = await withTimeout(tcpZk.executeCmd(COMMANDS.CMD_AUTH, authPacket), timeout, 'Timeout CMD_AUTH');
+        const authCode = authReply && authReply.length >= 2 ? authReply.readUInt16LE(0) : 0;
+        if (authCode !== COMMANDS.CMD_ACK_OK) {
+          throw new Error(`CommKey rechazada (${numericCommKey})`);
+        }
+      }
+      const ok = await withTimeout(tcpZk.setTime(syncDate), timeout, 'Timeout CMD_SET_TIME');
+      await tcpZk.disconnect();
+      if (ok) {
+        return {
+          success: true,
+          ip: cleanIp,
+          port: testPort,
+          synced_time_lima: formatDateInLimaWallClock(syncDate),
+          message: `Hora del reloj ${cleanIp}:${testPort} sincronizada a ${formatDateInLimaWallClock(syncDate)} (America/Lima).`,
+        };
+      }
+    } catch (err) {
+      lastError = err;
+      if (tcpZk) {
+        try { await tcpZk.disconnect(); } catch (_) {}
+      }
+    }
+  }
+  return {
+    success: false,
+    message: `No se pudo sincronizar la hora del reloj (${cleanIp}): ${lastError?.message || 'el equipo no aceptó CMD_SET_TIME'}`,
+  };
+}
+
 module.exports = {
   diagnoseZkDevice,
   readZkDevicePunches,
@@ -4151,6 +4370,12 @@ module.exports = {
   syncBioTimeRecords,
   queryZkDeviceUsers,
   setZkDeviceUserName,
+  getZkDeviceTime,
+  setZkDeviceTime,
+  encodeZkTime,
+  decodeZkTime,
+  formatDateInLimaWallClock,
+  limaWallClockToUtcIso,
   requestBioTimeHttp,
   authenticateBioTime,
   detectBioTimePorts,

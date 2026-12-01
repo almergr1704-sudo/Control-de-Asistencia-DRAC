@@ -1,5 +1,6 @@
 import express from 'express';
 import cors from 'cors';
+import helmet from 'helmet';
 import fs from 'fs';
 import path from 'path';
 import net from 'net';
@@ -8,7 +9,6 @@ import https from 'https';
 import os from 'os';
 import crypto from 'crypto';
 import { fileURLToPath } from 'url';
-import { createClient } from '@supabase/supabase-js';
 import ZKLib from 'node-zklib';
 import pg from 'pg';
 
@@ -21,15 +21,72 @@ const BASE_PROJECT_DIR = fs.existsSync(path.join(SERVER_DIR, 'data'))
   : path.resolve(SERVER_DIR, '..');
 const BUNDLED_DATA_DIR = path.join(BASE_PROJECT_DIR, 'data');
 
-let SUPABASE_URL = process.env.VITE_SUPABASE_URL || 'https://rfqgmoremevypexrrsyf.supabase.co';
-let SUPABASE_ANON_KEY = process.env.VITE_SUPABASE_ANON_KEY || 'eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6InJmcWdtb3JlbWV2eXBleHJyc3lmIiwicm9sZSI6ImFub24iLCJpYXQiOjE3ODgyNjI3MTksImV4cCI6MjEwMzgzODcxOX0.L7VOne8N24590LxLZrYTmDPovu-Qs3Xibct6G0vhz5I';
-let supabaseServer = createClient(SUPABASE_URL, SUPABASE_ANON_KEY);
-
 const app = express();
+app.set('trust proxy', 1);
 const PORT = Number(process.env.PORT) || 3000;
+const BIND_HOST = String(process.env.HOST || '0.0.0.0').trim() || '0.0.0.0';
+const CONFIGURED_CORS_ORIGINS = String(process.env.CORS_ALLOWED_ORIGINS || '')
+  .split(',')
+  .map((s) => s.trim())
+  .filter(Boolean);
 
-// Body parsers (supporting raw text payloads from ZKTeco G3-id ADMS)
-app.use(cors());
+app.use(
+  helmet({
+    contentSecurityPolicy: false,
+    frameguard: false,
+  })
+);
+
+// CORS estricto en producción (exige CORS_ALLOWED_ORIGINS o same-origin) y credenciales habilitadas para cookie HttpOnly
+app.use(
+  cors((req, callback) => {
+    const reqOrigin = String(req.headers.origin || '').trim();
+    const reqHost = String(req.headers['x-forwarded-host'] || req.headers.host || '').trim();
+    let isSameOrigin = false;
+    if (reqOrigin && reqHost) {
+      try {
+        isSameOrigin = new URL(reqOrigin).host.toLowerCase() === reqHost.toLowerCase();
+      } catch {
+        isSameOrigin = false;
+      }
+    }
+
+    const allowed =
+      !reqOrigin ||
+      reqOrigin === 'null' ||
+      reqOrigin.startsWith('file://') ||
+      reqOrigin.startsWith('app://') ||
+      isSameOrigin ||
+      (CONFIGURED_CORS_ORIGINS.length > 0
+        ? CONFIGURED_CORS_ORIGINS.includes(reqOrigin)
+        : process.env.NODE_ENV !== 'production');
+
+    if (!allowed) {
+      const err = new Error('Origen no autorizado por política CORS DRAC.') as Error & { status?: number };
+      err.status = 403;
+      return callback(err);
+    }
+
+    return callback(null, {
+      origin: true,
+      credentials: true,
+      allowedHeaders: [
+        'Content-Type',
+        'Authorization',
+        'X-Requested-With',
+        'X-Collector-Token',
+        'X-Bootstrap-Secret',
+        'X-App-Origin',
+      ],
+    });
+  })
+);
+app.use((err: any, _req: express.Request, res: express.Response, next: express.NextFunction) => {
+  if (err && (err.status === 403 || String(err.message || '').includes('CORS'))) {
+    return res.status(403).json({ success: false, message: err.message || 'Origen no autorizado.' });
+  }
+  return next(err);
+});
 app.use(express.json({ limit: '10mb' }));
 app.use(express.urlencoded({ extended: true, limit: '10mb' }));
 app.use(express.text({ type: ['text/*', 'application/octet-stream'], limit: '10mb' }));
@@ -62,23 +119,63 @@ import {
   safeWriteJsonAtomic,
 } from './server/storageManager';
 import {
-  enqueueOutboxEvent,
-  enqueueAllLocalEntitiesToOutbox,
-  flushServerOutbox,
-  getOutboxSummary,
-  mergeVersionedRecords,
-  pullAllEntitiesFromSupabase,
-  readOutboxQueue,
-  readSyncState,
-  isPlaceholderSupabaseUrlServer,
-} from './server/syncOutbox';
-import {
   isPeriodClosed,
   enrichPunchWithOfficialEmployee,
   enrichAttendanceWithOfficialEmployee,
   buildConsolidatedEmployeeProfile,
   type ClosedPeriodEntry,
 } from './server/employeeProfileEnricher';
+import {
+  checkPostgresHealth,
+  DEV_NO_DB_WARNING,
+  dracRealtimeBus,
+  isDevNoDbMode,
+  isPostgresConfigured,
+  isStrictPostgresRequired,
+  pgQuery,
+} from './server/pgAdapter';
+import {
+  authenticateBearerMiddleware,
+  registerAuthRoutes,
+  seedInitialAdminFromEnvIfNeeded,
+  sha256Hex,
+  type AuthTokenClaims,
+} from './server/authRoutes';
+import {
+  ensureMonotonicSeqIds,
+  normalizeTimestamp,
+  registerMarcacionesRoutes,
+} from './server/marcacionesRoutes';
+import { attachWebSocketServer } from './server/wsServer';
+import {
+  DEFAULT_REGLAS_ASISTENCIA,
+  recalculateAttendanceForPunches,
+  type ReglasAsistenciaConfig,
+  type ShiftScheduleRule,
+} from './server/attendanceCalculator';
+import {
+  assignUnlinkedPunchesInRange,
+  reassignPinWithHistory,
+  resolveBindingAtTimestamp,
+  type TemporalBinding,
+} from './server/bindingService';
+import {
+  createIsolatedAdmsApp,
+  normalizeClientIp,
+  recordAdmsRejectedEvent,
+  validateAdmsPayloadBody,
+  validateAdmsRequestAccess,
+  type AdmsRejectedEventRecord,
+} from './server/admsSecurity';
+import {
+  GLOBAL_ADMIN_ROLES,
+  HR_AND_ATTENDANCE_ROLES,
+  MANAGEMENT_ROLES,
+  SECURITY_GATE_ROLES,
+  hasAnyCanonicalRole,
+  isWorkerOnlyRole,
+  normalizeRole,
+} from './server/roles';
 
 // Leer versión y fecha de compilación del aplicativo
 let APP_VERSION = '1.0.0';
@@ -129,34 +226,212 @@ const DEVICE_USERS_FILE = resolveSafeChildPath(DATA_DIR, 'device-users.json');
 const DEVICE_USER_HISTORY_FILE = resolveSafeChildPath(DATA_DIR, 'device-user-history.json');
 const DEVICE_USER_SYNC_LOGS_FILE = resolveSafeChildPath(DATA_DIR, 'device-user-sync-logs.json');
 const CLOSED_PERIODS_FILE = resolveSafeChildPath(DATA_DIR, 'closed-periods.json');
-const SUPABASE_CFG_FILE = resolveConfigFilePath(STORAGE_DIRS, 'supabase-config.json');
+const REGLAS_ASISTENCIA_FILE = resolveSafeChildPath(DATA_DIR, 'reglas-asistencia.json');
+const ADMS_REJECTED_FILE = resolveSafeChildPath(DATA_DIR, 'adms-rejected-events.json');
 const BIOTIME_CONFIG_FILE = resolveConfigFilePath(STORAGE_DIRS, 'biotime-config.json');
 
-try {
-  if (fs.existsSync(SUPABASE_CFG_FILE)) {
-    const savedSb = JSON.parse(fs.readFileSync(SUPABASE_CFG_FILE, 'utf-8'));
-    if (savedSb?.url && savedSb?.anonKey) {
-      SUPABASE_URL = String(savedSb.url).trim();
-      SUPABASE_ANON_KEY = String(savedSb.anonKey).trim();
-      supabaseServer = createClient(SUPABASE_URL, SUPABASE_ANON_KEY);
+function getScheduleForEmployeeFromLocal(employeeId: string, fechaYmd: string): ShiftScheduleRule | null {
+  try {
+    const asignaciones = readJsonFile<any[]>(ASIGNACIONES_FILE, []);
+    const horarios = readJsonFile<any[]>(HORARIOS_FILE, []);
+    const turnos = readJsonFile<any[]>(TURNOS_FILE, []);
+    const match = asignaciones
+      .filter(
+        (a) =>
+          a.employee_id === employeeId &&
+          a.activo !== false &&
+          String(a.fecha_inicio || '') <= fechaYmd &&
+          (!a.fecha_fin || String(a.fecha_fin) >= fechaYmd)
+      )
+      .sort((a, b) => String(b.fecha_inicio || '').localeCompare(String(a.fecha_inicio || '')))[0];
+    if (!match) return null;
+    const h = horarios.find((x) => x.id === match.horario_id);
+    if (!h) return null;
+    const t1 = turnos.find((t) => t.id === h.turno1_id);
+    const t2 = h.turno2_id ? turnos.find((t) => t.id === h.turno2_id) : null;
+    return {
+      horario_id: h.id,
+      horario_name: h.name,
+      turno1: t1
+        ? {
+            start_time: t1.start_time,
+            end_time: t1.end_time,
+            window_entry_start: t1.window_entry_start,
+            window_exit_limit: t1.window_exit_limit,
+            tolerance_minutes: t1.tolerance_minutes,
+            tolerance_exit_minutes: t1.tolerance_exit_minutes,
+            is_overnight: Boolean(t1.is_overnight),
+          }
+        : null,
+      turno2: t2
+        ? {
+            start_time: t2.start_time,
+            end_time: t2.end_time,
+            window_entry_start: t2.window_entry_start,
+            window_exit_limit: t2.window_exit_limit,
+            tolerance_minutes: t2.tolerance_minutes,
+            tolerance_exit_minutes: t2.tolerance_exit_minutes,
+            is_overnight: Boolean(t2.is_overnight),
+          }
+        : null,
+    };
+  } catch {
+    return null;
+  }
+}
+
+// ---------------------------------------------------------------------------
+// MIDDLEWARE GLOBAL DE AUTENTICACIÓN Y RBAC EN API (/api/*)
+// ---------------------------------------------------------------------------
+function getAuthClaims(req: express.Request): AuthTokenClaims | undefined {
+  return (req as any).authUser as AuthTokenClaims | undefined;
+}
+
+function getWorkerIdentityCodes(claims: AuthTokenClaims): Set<string> {
+  const codes = new Set<string>();
+  if (claims.trabajador_id) codes.add(String(claims.trabajador_id).trim());
+  if (claims.username) codes.add(String(claims.username).trim());
+  const emps = readJsonFile<any[]>(EMPLOYEES_FILE, []);
+  const emp = emps.find(
+    (e) =>
+      e.id === claims.trabajador_id ||
+      String(e.username || '').toLowerCase() === String(claims.username || '').toLowerCase()
+  );
+  if (emp) {
+    if (emp.id) codes.add(String(emp.id).trim());
+    if (emp.dni) codes.add(String(emp.dni).trim());
+    if (emp.zkteco_pin) codes.add(String(emp.zkteco_pin).trim());
+    if (emp.biometric_user_id) codes.add(String(emp.biometric_user_id).trim());
+  }
+  return codes;
+}
+
+app.use('/api', async (req, res, next) => {
+  const reqPath = req.path || '/';
+  const method = req.method.toUpperCase();
+
+  // Rutas públicas de salud y autenticación inicial / cookies
+  if (
+    reqPath === '/health' ||
+    reqPath === '/auth/login' ||
+    reqPath === '/auth/refresh' ||
+    reqPath === '/auth/logout' ||
+    reqPath === '/auth/bootstrap-status' ||
+    reqPath === '/auth/bootstrap-admin' ||
+    reqPath === '/auth/change-password' ||
+    reqPath === '/marcaciones/batch'
+  ) {
+    return next();
+  }
+
+  // Endpoints de push de hardware / colector aceptan X-Collector-Token o Bearer JWT
+  if (
+    reqPath === '/zkteco/push' ||
+    reqPath === '/biometric/push' ||
+    reqPath === '/zkteco/ingest-punches'
+  ) {
+    const collectorHeader = String(req.headers['x-collector-token'] || '').trim();
+    if (collectorHeader) {
+      if (isPostgresConfigured()) {
+        try {
+          const cRes = await pgQuery<{ id: string }>(
+            `SELECT id FROM colectores_biometricos WHERE token_hash = $1 AND activo = TRUE LIMIT 1`,
+            [sha256Hex(collectorHeader)]
+          );
+          if (cRes.rows.length > 0) {
+            (req as any).collectorId = cRes.rows[0].id;
+            return next();
+          }
+        } catch {}
+      }
+      return res.status(401).json({ success: false, message: 'Token de colector inválido.' });
     }
   }
-} catch (_) {}
 
-let flushDebounceTimer: ReturnType<typeof setTimeout> | null = null;
-function triggerImmediateOutboxFlush(delayMs = 250) {
-  if (isPlaceholderSupabaseUrlServer(SUPABASE_URL)) return;
-  if (flushDebounceTimer) clearTimeout(flushDebounceTimer);
-  flushDebounceTimer = setTimeout(() => {
-    flushDebounceTimer = null;
-    flushServerOutbox({
-      dirs: STORAGE_DIRS,
-      supabaseServer,
-      supabaseUrl: SUPABASE_URL,
-      timeoutMs: 4500,
-    }).catch(() => {});
-  }, delayMs);
-}
+  return authenticateBearerMiddleware(req, res, () => {
+    const claims = getAuthClaims(req);
+    if (!claims) {
+      return res.status(401).json({ success: false, message: 'Sesión no autenticada.' });
+    }
+
+    const userRoles = [...(claims.roles || []), claims.primary_role];
+
+    // Administración del sistema y respaldos
+    if (reqPath === '/system/backup' || reqPath === '/system/backups') {
+      if (!hasAnyCanonicalRole(userRoles, GLOBAL_ADMIN_ROLES)) {
+        return res.status(403).json({ success: false, message: 'Acceso denegado: solo administradores de sistema.' });
+      }
+      return next();
+    }
+    if (reqPath.startsWith('/system/')) {
+      if (!hasAnyCanonicalRole(userRoles, HR_AND_ATTENDANCE_ROLES)) {
+        return res.status(403).json({ success: false, message: 'Acceso denegado a diagnóstico del sistema.' });
+      }
+      return next();
+    }
+
+    // Mutaciones de infraestructura organizacional, empleados, dispositivos y horarios
+    if (method !== 'GET' && method !== 'HEAD' && method !== 'OPTIONS') {
+      if (
+        reqPath.startsWith('/zkteco/devices') ||
+        reqPath.startsWith('/zkteco/biotime') ||
+        reqPath.startsWith('/zkteco/agent') ||
+        reqPath.startsWith('/zkteco/push-logs/clear') ||
+        reqPath.startsWith('/zkteco/diagnose-pipeline') ||
+        reqPath.startsWith('/zkteco/device-users') ||
+        reqPath.startsWith('/zkteco/punches') ||
+        reqPath === '/zkteco/link-pin' ||
+        reqPath === '/zkteco/ingest-punches' ||
+        reqPath.startsWith('/devices/')
+      ) {
+        if (!hasAnyCanonicalRole(userRoles, MANAGEMENT_ROLES)) {
+          return res.status(403).json({
+            success: false,
+            message: 'Acceso denegado: no cuenta con permisos sobre dispositivos o vinculación biométrica.',
+          });
+        }
+        return next();
+      }
+
+      if (
+        reqPath.startsWith('/employees') ||
+        reqPath.startsWith('/trabajadores') ||
+        reqPath.startsWith('/dependencias') ||
+        reqPath.startsWith('/direcciones') ||
+        reqPath.startsWith('/areas') ||
+        reqPath.startsWith('/cargos') ||
+        reqPath.startsWith('/responsables') ||
+        reqPath.startsWith('/turnos') ||
+        reqPath.startsWith('/horarios') ||
+        reqPath.startsWith('/asignacion-horarios') ||
+        reqPath.startsWith('/attendance/closed-periods') ||
+        reqPath.startsWith('/encargaturas')
+      ) {
+        if (!hasAnyCanonicalRole(userRoles, HR_AND_ATTENDANCE_ROLES)) {
+          return res.status(403).json({
+            success: false,
+            message: 'Acceso denegado: operación reservada a RRHH o Administración.',
+          });
+        }
+        return next();
+      }
+
+      if (reqPath.startsWith('/papeletas') || reqPath.startsWith('/vacaciones')) {
+        if (method === 'POST' && (reqPath === '/papeletas' || reqPath === '/vacaciones')) {
+          return next();
+        }
+        if (!hasAnyCanonicalRole(userRoles, [...MANAGEMENT_ROLES, ...SECURITY_GATE_ROLES])) {
+          return res.status(403).json({
+            success: false,
+            message: 'Acceso denegado: no puede aprobar, modificar o eliminar papeletas/vacaciones.',
+          });
+        }
+      }
+    }
+
+    return next();
+  });
+});
 
 // Helper to read JSON files safely
 function readJsonFile<T>(filePath: string, fallback: T): T {
@@ -370,17 +645,14 @@ async function withServerTimeout<T>(promise: Promise<T>, ms: number, label: stri
   });
 }
 
-// Helper: load latest saved device configuration (Supabase dispositivos_zkteco + local devices.json)
+// Helper: load latest saved device configuration (PostgreSQL dispositivos_zkteco + local devices.json)
 async function getLatestDeviceConfig(deviceIdOrSerial?: string): Promise<any[]> {
   const localDevices = readJsonFile<any[]>(DEVICES_FILE, []);
   let merged = [...localDevices];
-  try {
-    const sbPromise = Promise.resolve(
-      supabaseServer.from('dispositivos_zkteco').select('*')
-    );
-    const sbRes: any = await withServerTimeout(sbPromise, 1500, 'Timeout Supabase dispositivos_zkteco');
-    if (sbRes && !sbRes.error && Array.isArray(sbRes.data) && sbRes.data.length > 0) {
-      for (const remote of sbRes.data) {
+  if (isPostgresConfigured()) {
+    try {
+      const pgRes = await pgQuery('SELECT * FROM dispositivos_zkteco');
+      for (const remote of pgRes.rows) {
         const idx = merged.findIndex((d) => d.id === remote.id || d.serial_number === remote.serial_number);
         if (idx >= 0) {
           const localTs = Date.parse(merged[idx].updated_at || merged[idx].last_modified_at || '1970-01-01');
@@ -392,8 +664,8 @@ async function getLatestDeviceConfig(deviceIdOrSerial?: string): Promise<any[]> 
           merged.push(remote);
         }
       }
-    }
-  } catch (_) {}
+    } catch (_) {}
+  }
 
   if (deviceIdOrSerial) {
     const found = merged.find((d) => d.id === deviceIdOrSerial || d.serial_number === deviceIdOrSerial);
@@ -443,9 +715,21 @@ const getPunchesHandler = (req: express.Request, res: express.Response) => {
     enrichPunchWithOfficialEmployee(p, employees, devices, deviceUsers)
   );
 
+  const authClaims = getAuthClaims(req);
+  let scopedRows = enriched;
+  if (authClaims && isWorkerOnlyRole(authClaims.roles, authClaims.primary_role)) {
+    const workerCodes = getWorkerIdentityCodes(authClaims);
+    scopedRows = enriched.filter(
+      (p) =>
+        (p.employee_id && workerCodes.has(String(p.employee_id).trim())) ||
+        (p.employee_dni && workerCodes.has(String(p.employee_dni).trim())) ||
+        (p.employee_code && workerCodes.has(String(p.employee_code).trim()))
+    );
+  }
+
   const finalRows = status
-    ? enriched.filter((p) => p.validation_status === String(status))
-    : enriched;
+    ? scopedRows.filter((p) => p.validation_status === String(status))
+    : scopedRows;
 
   // Sort descending by timestamp
   finalRows.sort((a, b) => (b.timestamp || '').localeCompare(a.timestamp || ''));
@@ -474,6 +758,15 @@ app.get('/api/attendance', (req, res) => {
   const { fecha, dni } = req.query;
 
   let filtered = attendance.map((a) => enrichAttendanceWithOfficialEmployee(a, employees));
+  const authClaims = getAuthClaims(req);
+  if (authClaims && isWorkerOnlyRole(authClaims.roles, authClaims.primary_role)) {
+    const workerCodes = getWorkerIdentityCodes(authClaims);
+    filtered = filtered.filter(
+      (a) =>
+        (a.employee_id && workerCodes.has(String(a.employee_id).trim())) ||
+        (a.employee_dni && workerCodes.has(String(a.employee_dni).trim()))
+    );
+  }
   if (fecha) {
     filtered = filtered.filter((a) => a.fecha === fecha);
   }
@@ -512,14 +805,6 @@ app.post('/api/attendance/closed-periods', (req, res) => {
     };
     periods.push(entry);
     writeJsonFile(CLOSED_PERIODS_FILE, periods);
-    enqueueOutboxEvent(STORAGE_DIRS, {
-      entity_type: 'closed_periods',
-      entity_id: cleanPeriod,
-      operation: 'UPSERT',
-      payload: entry,
-      record_version: 1,
-    });
-    triggerImmediateOutboxFlush();
   }
   return res.status(201).json({ success: true, count: periods.length, data: periods });
 });
@@ -556,24 +841,16 @@ app.put('/api/zkteco/devices/:id', (req, res) => {
     return res.status(404).json({ success: false, message: 'Dispositivo no encontrado en el sistema.' });
   }
 
-  // 1. Role Authorization Check
-  const userRole = String(req.headers['x-user-role'] || req.body.user_role || '').trim();
-  const userId = String(req.headers['x-user-id'] || req.body.user_id || 'admin-drac').trim();
-  const userName = String(req.headers['x-user-name'] || req.body.user_name || 'Administrador DRAC').trim();
+  // 1. Role Authorization Check (derivado del JWT autenticado)
+  const authClaims = getAuthClaims(req);
+  const userRole = authClaims?.primary_role || normalizeRole(String(req.body?.user_role || 'TRABAJADOR'));
+  const userId = authClaims?.trabajador_id || authClaims?.sub || 'system';
+  const userName = authClaims?.username || String(req.body?.user_name || 'Administrador DRAC').trim();
 
-  const ALLOWED_CONFIG_ROLES = [
-    'ADMIN_GENERAL',
-    'HR_ADMIN',
-    'JEFE_RRHH',
-    'CONTROL_ASISTENCIA',
-    'SUPERVISOR',
-    'DIRECTOR_GENERAL',
-  ];
-
-  if (userRole && !ALLOWED_CONFIG_ROLES.includes(userRole)) {
+  if (!hasAnyCanonicalRole(authClaims ? [...authClaims.roles, authClaims.primary_role] : [userRole], MANAGEMENT_ROLES)) {
     return res.status(403).json({
       success: false,
-      message: 'Acceso denegado: Solo el Administrador General o personal de control autorizado pueden modificar los parámetros del marcador biométrico.',
+      message: 'Acceso denegado: Solo administradores o personal de control autorizado pueden modificar los parámetros del marcador biométrico.',
     });
   }
 
@@ -668,6 +945,42 @@ app.put('/api/zkteco/devices/:id', (req, res) => {
     sanitizedCommKey = isNaN(Number(commKeyStr)) ? commKeyStr : Number(commKeyStr);
   }
 
+  // Captura / ADMS hardening fields (Fase 2.5 Parte A - A4)
+  let sanitizedAllowedIps: string[] = Array.isArray(existing.ips_permitidas) ? existing.ips_permitidas : [];
+  if (payload.ips_permitidas !== undefined) {
+    const rawList = Array.isArray(payload.ips_permitidas)
+      ? payload.ips_permitidas
+      : String(payload.ips_permitidas)
+          .split(/[,\s]+/)
+          .map((s) => s.trim())
+          .filter(Boolean);
+    const cleanedIps: string[] = [];
+    for (const ip of rawList) {
+      const s = String(ip).trim();
+      if (!s) continue;
+      if (!IPV4_REGEX.test(s) && s !== '127.0.0.1' && s !== '::1') {
+        return res.status(400).json({
+          success: false,
+          message: `IP permitida inválida ('${s}'). Ingrese direcciones IPv4 válidas separadas por coma.`,
+        });
+      }
+      cleanedIps.push(s);
+    }
+    sanitizedAllowedIps = Array.from(new Set(cleanedIps));
+  }
+
+  let sanitizedModoCaptura = existing.modo_captura || (existing.protocol === 'PUSH_ADMS' ? 'ADMS_PUSH' : 'HIBRIDO');
+  if (payload.modo_captura !== undefined) {
+    const candidateMode = String(payload.modo_captura).trim().toUpperCase();
+    if (!['TCP_POLLING', 'ADMS_PUSH', 'HIBRIDO'].includes(candidateMode)) {
+      return res.status(400).json({
+        success: false,
+        message: `modo_captura inválido ('${payload.modo_captura}'). Valores permitidos: TCP_POLLING, ADMS_PUSH, HIBRIDO.`,
+      });
+    }
+    sanitizedModoCaptura = candidateMode;
+  }
+
   // Name and model
   if (payload.name !== undefined && String(payload.name).trim() === '') {
     return res.status(400).json({ success: false, message: 'El nombre del dispositivo no puede estar vacío.' });
@@ -693,6 +1006,10 @@ app.put('/api/zkteco/devices/:id', (req, res) => {
     status: payload.status !== undefined ? String(payload.status).trim() : existing.status,
     protocol: payload.protocol !== undefined ? String(payload.protocol).trim() : existing.protocol,
     location_detail: payload.location_detail !== undefined ? String(payload.location_detail).trim() : existing.location_detail,
+    habilitado: payload.habilitado !== undefined ? Boolean(payload.habilitado) : (existing.habilitado !== false),
+    adms_habilitado: payload.adms_habilitado !== undefined ? Boolean(payload.adms_habilitado) : (existing.adms_habilitado !== false),
+    ips_permitidas: sanitizedAllowedIps,
+    modo_captura: sanitizedModoCaptura,
     last_modified_by: `${userName} (${userRole || 'ADMIN'})`,
     last_modified_at: nowIso,
     updated_at: nowIso,
@@ -704,15 +1021,6 @@ app.put('/api/zkteco/devices/:id', (req, res) => {
   devices[index] = updated;
   writeJsonFile(DEVICES_FILE, devices);
 
-  enqueueOutboxEvent(STORAGE_DIRS, {
-    entity_type: 'dispositivos_zkteco',
-    entity_id: updated.id,
-    operation: 'UPSERT',
-    payload: updated,
-    record_version: nextVersion,
-  });
-  triggerImmediateOutboxFlush();
-
   // 5. Append Audit Log to data/audit-logs.json
   const auditLogs = readJsonFile<any[]>(AUDIT_LOGS_FILE, []);
   const auditEntry = {
@@ -720,11 +1028,11 @@ app.put('/api/zkteco/devices/:id', (req, res) => {
     timestamp: nowIso,
     user_id: userId,
     user_name: userName,
-    user_role: userRole || 'ADMIN_GENERAL',
+    user_role: userRole,
     action: 'MODIFICACION_CONFIGURACION_DISPOSITIVO',
     entity: 'DISPOSITIVO_ZKTECO',
     entity_id: updated.id,
-    details: `Modificación de parámetros ZKTeco ${updated.name} (IP: ${existing.ip_address} -> ${updated.ip_address}, Puerto: ${existing.port} -> ${updated.port}, S/N: ${updated.serial_number}, MAC: ${updated.mac_address}, Rev: v${nextVersion})`,
+    details: `Modificación de parámetros ZKTeco ${updated.name} (IP: ${existing.ip_address} -> ${updated.ip_address}, Puerto: ${existing.port} -> ${updated.port}, S/N: ${updated.serial_number}, Modo: ${updated.modo_captura}, Habilitado: ${updated.habilitado}, ADMS: ${updated.adms_habilitado}, Rev: v${nextVersion})`,
     previous_values: {
       name: existing.name,
       model: existing.model,
@@ -739,6 +1047,10 @@ app.put('/api/zkteco/devices/:id', (req, res) => {
       device_id_num: existing.device_id_num,
       status: existing.status,
       protocol: existing.protocol,
+      habilitado: existing.habilitado !== false,
+      adms_habilitado: existing.adms_habilitado !== false,
+      ips_permitidas: existing.ips_permitidas || [],
+      modo_captura: existing.modo_captura || 'HIBRIDO',
       config_version: existing.config_version || 1,
     },
     new_values: {
@@ -755,53 +1067,44 @@ app.put('/api/zkteco/devices/:id', (req, res) => {
       device_id_num: updated.device_id_num,
       status: updated.status,
       protocol: updated.protocol,
+      habilitado: updated.habilitado,
+      adms_habilitado: updated.adms_habilitado,
+      ips_permitidas: updated.ips_permitidas,
+      modo_captura: updated.modo_captura,
       config_version: nextVersion,
     },
   };
   auditLogs.unshift(auditEntry);
   writeJsonFile(AUDIT_LOGS_FILE, auditLogs.slice(0, 500));
 
-  // 6. Asynchronous Sincronización con Supabase PostgreSQL
-  try {
-    Promise.resolve(
-      supabaseServer
-        .from('dispositivos_zkteco')
-        .upsert(
-          {
-            id: updated.id,
-            serial_number: updated.serial_number,
-            name: updated.name,
-            ip_address: updated.ip_address,
-            port: updated.port,
-            netmask: updated.netmask,
-            gateway: updated.gateway,
-            dns: updated.dns,
-            mac_address: updated.mac_address,
-            comm_key: String(updated.comm_key),
-            device_id_num: updated.device_id_num,
-            model: updated.model,
-            protocol: updated.protocol,
-            status: updated.status,
-            location_detail: updated.location_detail,
-            last_modified_by: updated.last_modified_by,
-            last_modified_at: updated.last_modified_at,
-            updated_at: updated.updated_at,
-          },
-          { onConflict: 'id' }
-        )
-    )
-      .then((sbRes: any) => {
-        if (sbRes?.error) {
-          console.warn('[SERVER] Aviso en Supabase upsert dispositivos_zkteco:', sbRes.error.message);
-        } else {
-          console.log(`[SERVER] Parámetros de marcador persistidos en Supabase PostgreSQL (Rev. v${nextVersion})`);
-        }
-      })
-      .catch((sbErr: any) => {
-        console.warn('[SERVER] Excepción en Supabase upsert:', sbErr?.message || sbErr);
-      });
-  } catch (syncErr: any) {
-    console.warn('[SERVER] Error despachando sincronización a Supabase:', syncErr.message);
+  // 6. Persistir en PostgreSQL si está configurado
+  if (isPostgresConfigured()) {
+    pgQuery(
+      `INSERT INTO dispositivos_zkteco (
+         id, serial_number, name, ip_address, port, netmask, gateway, dns, mac_address,
+         comm_key, device_id_num, model, protocol, status, location_detail,
+         habilitado, adms_habilitado, ips_permitidas, modo_captura,
+         last_modified_by, last_modified_at, record_version, updated_at
+       ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21,$22,$23)
+       ON CONFLICT (id) DO UPDATE SET
+         serial_number = EXCLUDED.serial_number, name = EXCLUDED.name, ip_address = EXCLUDED.ip_address,
+         port = EXCLUDED.port, netmask = EXCLUDED.netmask, gateway = EXCLUDED.gateway,
+         dns = EXCLUDED.dns, mac_address = EXCLUDED.mac_address, comm_key = EXCLUDED.comm_key,
+         device_id_num = EXCLUDED.device_id_num, model = EXCLUDED.model, protocol = EXCLUDED.protocol,
+         status = EXCLUDED.status, location_detail = EXCLUDED.location_detail,
+         habilitado = EXCLUDED.habilitado, adms_habilitado = EXCLUDED.adms_habilitado,
+         ips_permitidas = EXCLUDED.ips_permitidas, modo_captura = EXCLUDED.modo_captura,
+         last_modified_by = EXCLUDED.last_modified_by, last_modified_at = EXCLUDED.last_modified_at,
+         record_version = EXCLUDED.record_version, updated_at = EXCLUDED.updated_at`,
+      [
+        updated.id, updated.serial_number, updated.name, updated.ip_address, updated.port,
+        updated.netmask, updated.gateway, updated.dns, updated.mac_address,
+        String(updated.comm_key), updated.device_id_num, updated.model, updated.protocol,
+        updated.status, updated.location_detail,
+        updated.habilitado, updated.adms_habilitado, JSON.stringify(updated.ips_permitidas), updated.modo_captura,
+        updated.last_modified_by, updated.last_modified_at, nextVersion, updated.updated_at,
+      ]
+    ).catch((err) => console.warn('[PG dispositivos_zkteco PUT]', err?.message));
   }
 
   return res.json({
@@ -816,20 +1119,12 @@ app.post('/api/zkteco/devices', (req, res) => {
   const devices = readJsonFile<any[]>(DEVICES_FILE, []);
   const payload = req.body || {};
 
-  const userRole = String(req.headers['x-user-role'] || payload.user_role || '').trim();
-  const userId = String(req.headers['x-user-id'] || payload.user_id || 'admin-drac').trim();
-  const userName = String(req.headers['x-user-name'] || payload.user_name || 'Administrador DRAC').trim();
+  const authClaims = getAuthClaims(req);
+  const userRole = authClaims?.primary_role || normalizeRole(String(payload.user_role || 'TRABAJADOR'));
+  const userId = authClaims?.trabajador_id || authClaims?.sub || 'system';
+  const userName = authClaims?.username || String(payload.user_name || 'Administrador DRAC').trim();
 
-  const ALLOWED_CONFIG_ROLES = [
-    'ADMIN_GENERAL',
-    'HR_ADMIN',
-    'JEFE_RRHH',
-    'CONTROL_ASISTENCIA',
-    'SUPERVISOR',
-    'DIRECTOR_GENERAL',
-  ];
-
-  if (userRole && !ALLOWED_CONFIG_ROLES.includes(userRole)) {
+  if (!hasAnyCanonicalRole(authClaims ? [...authClaims.roles, authClaims.primary_role] : [userRole], MANAGEMENT_ROLES)) {
     return res.status(403).json({
       success: false,
       message: 'Acceso denegado: Se requieren permisos administrativos para registrar un marcador.',
@@ -892,7 +1187,7 @@ app.post('/api/zkteco/devices', (req, res) => {
     push_endpoint: '/iclock/cdata',
     push_protocol: 'HTTP',
     push_interval: 5,
-    last_modified_by: `${userName} (${userRole || 'ADMIN_GENERAL'})`,
+    last_modified_by: `${userName} (${userRole})`,
     last_modified_at: nowIso,
     updated_at: nowIso,
     config_version: 1,
@@ -902,15 +1197,6 @@ app.post('/api/zkteco/devices', (req, res) => {
   devices.push(newDevice);
   writeJsonFile(DEVICES_FILE, devices);
 
-  enqueueOutboxEvent(STORAGE_DIRS, {
-    entity_type: 'dispositivos_zkteco',
-    entity_id: newDevice.id,
-    operation: 'UPSERT',
-    payload: newDevice,
-    record_version: 1,
-  });
-  triggerImmediateOutboxFlush();
-
   // Auditoría
   const auditLogs = readJsonFile<any[]>(AUDIT_LOGS_FILE, []);
   auditLogs.unshift({
@@ -918,7 +1204,7 @@ app.post('/api/zkteco/devices', (req, res) => {
     timestamp: nowIso,
     user_id: userId,
     user_name: userName,
-    user_role: userRole || 'ADMIN_GENERAL',
+    user_role: userRole,
     action: 'CREACION_DISPOSITIVO_ZKTECO',
     entity: 'DISPOSITIVO_ZKTECO',
     entity_id: newDevice.id,
@@ -927,31 +1213,23 @@ app.post('/api/zkteco/devices', (req, res) => {
   });
   writeJsonFile(AUDIT_LOGS_FILE, auditLogs.slice(0, 500));
 
-  // Replicar en Supabase
-  try {
-    Promise.resolve(
-      supabaseServer.from('dispositivos_zkteco').insert({
-        id: newDevice.id,
-        serial_number: newDevice.serial_number,
-        name: newDevice.name,
-        ip_address: newDevice.ip_address,
-        port: newDevice.port,
-        netmask: newDevice.netmask,
-        gateway: newDevice.gateway,
-        dns: newDevice.dns,
-        mac_address: newDevice.mac_address,
-        comm_key: String(newDevice.comm_key),
-        device_id_num: newDevice.device_id_num,
-        model: newDevice.model,
-        protocol: newDevice.protocol,
-        status: newDevice.status,
-        location_detail: newDevice.location_detail,
-        last_modified_by: newDevice.last_modified_by,
-        last_modified_at: newDevice.last_modified_at,
-        updated_at: newDevice.updated_at,
-      })
-    ).catch(() => {});
-  } catch (_) {}
+  if (isPostgresConfigured()) {
+    pgQuery(
+      `INSERT INTO dispositivos_zkteco (
+         id, serial_number, name, ip_address, port, netmask, gateway, dns, mac_address,
+         comm_key, device_id_num, model, protocol, status, location_detail,
+         last_modified_by, last_modified_at, updated_at
+       ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18)
+       ON CONFLICT (id) DO NOTHING`,
+      [
+        newDevice.id, newDevice.serial_number, newDevice.name, newDevice.ip_address, newDevice.port,
+        newDevice.netmask, newDevice.gateway, newDevice.dns, newDevice.mac_address,
+        String(newDevice.comm_key), newDevice.device_id_num, newDevice.model, newDevice.protocol,
+        newDevice.status, newDevice.location_detail, newDevice.last_modified_by,
+        newDevice.last_modified_at, newDevice.updated_at,
+      ]
+    ).catch((err) => console.warn('[PG dispositivos_zkteco POST]', err?.message));
+  }
 
   return res.status(201).json({
     success: true,
@@ -977,22 +1255,14 @@ app.delete('/api/zkteco/devices/:id', (req, res) => {
   const removed = devices.splice(index, 1)[0];
   writeJsonFile(DEVICES_FILE, devices);
 
-  enqueueOutboxEvent(STORAGE_DIRS, {
-    entity_type: 'dispositivos_zkteco',
-    entity_id: removed.id,
-    operation: 'DELETE',
-    payload: { id: removed.id },
-    record_version: (Number(removed.record_version) || 1) + 1,
-  });
-  triggerImmediateOutboxFlush();
-
+  const authClaims = getAuthClaims(req);
   const auditLogs = readJsonFile<any[]>(AUDIT_LOGS_FILE, []);
   auditLogs.unshift({
     id: `audit-dev-${Date.now()}`,
     timestamp: new Date().toISOString(),
-    user_id: 'admin-drac',
-    user_name: 'Administrador DRAC',
-    user_role: 'ADMIN_GENERAL',
+    user_id: authClaims?.trabajador_id || authClaims?.sub || 'system',
+    user_name: authClaims?.username || 'Administrador DRAC',
+    user_role: authClaims?.primary_role || 'SUPER_ADMIN',
     action: 'ELIMINACION_DISPOSITIVO_ZKTECO',
     entity: 'DISPOSITIVO_ZKTECO',
     entity_id: removed.id,
@@ -1000,6 +1270,10 @@ app.delete('/api/zkteco/devices/:id', (req, res) => {
     previous_values: removed,
   });
   writeJsonFile(AUDIT_LOGS_FILE, auditLogs.slice(0, 500));
+
+  if (isPostgresConfigured()) {
+    pgQuery(`DELETE FROM dispositivos_zkteco WHERE id = $1`, [removed.id]).catch(() => {});
+  }
 
   return res.json({
     success: true,
@@ -1074,7 +1348,19 @@ const normalizeEmployeePayload = (body: any, existing?: any) => {
 };
 
 const handleGetEmployees = (req: express.Request, res: express.Response) => {
-  const employees = readJsonFile<any[]>(EMPLOYEES_FILE, []);
+  const employees = readJsonFile<any[]>(EMPLOYEES_FILE, []).map((e) => {
+    const copy = { ...e };
+    delete copy.password_hash;
+    delete copy.password_salt;
+    return copy;
+  });
+  const authClaims = getAuthClaims(req);
+  if (authClaims && isWorkerOnlyRole(authClaims.roles, authClaims.primary_role)) {
+    const own = employees.filter(
+      (e) => e.id === authClaims.trabajador_id || String(e.dni || '') === String(authClaims.username || '')
+    );
+    return res.json({ success: true, count: own.length, data: own });
+  }
   return res.json({ success: true, count: employees.length, data: employees });
 };
 
@@ -1124,25 +1410,14 @@ const handleSaveEmployee = (req: express.Request, res: express.Response) => {
   }
 
   writeJsonFile(EMPLOYEES_FILE, employees);
-
-  const originHdr = String(req.headers['x-app-origin'] || (process.env.DRAC_DATA_DIR ? 'DESKTOP' : 'WEB')).toUpperCase();
-  const origin: 'DESKTOP' | 'WEB' = originHdr === 'DESKTOP' ? 'DESKTOP' : 'WEB';
-  enqueueOutboxEvent(STORAGE_DIRS, {
-    entity_type: 'trabajadores',
-    entity_id: normalized.id,
-    operation: 'UPSERT',
-    payload: normalized,
-    record_version: normalized.record_version,
-    origin,
-  });
-
-  // Replicar en Supabase PostgreSQL de manera asíncrona y marcar si tuvo éxito
-  flushServerOutbox({ dirs: STORAGE_DIRS, supabaseServer, supabaseUrl: SUPABASE_URL, timeoutMs: 2500 }).catch(() => {});
+  const safeData = { ...normalized };
+  delete safeData.password_hash;
+  delete safeData.password_salt;
 
   return res.status(201).json({
     success: true,
     message: existingIdx >= 0 ? 'Trabajador actualizado exitosamente.' : 'Trabajador registrado exitosamente.',
-    data: normalized,
+    data: safeData,
   });
 };
 
@@ -1160,19 +1435,11 @@ const handleUpdateEmployee = (req: express.Request, res: express.Response) => {
   employees[idx] = { ...employees[idx], ...normalized };
   writeJsonFile(EMPLOYEES_FILE, employees);
 
-  const originHdr = String(req.headers['x-app-origin'] || (process.env.DRAC_DATA_DIR ? 'DESKTOP' : 'WEB')).toUpperCase();
-  const origin: 'DESKTOP' | 'WEB' = originHdr === 'DESKTOP' ? 'DESKTOP' : 'WEB';
-  enqueueOutboxEvent(STORAGE_DIRS, {
-    entity_type: 'trabajadores',
-    entity_id: employees[idx].id,
-    operation: 'UPSERT',
-    payload: employees[idx],
-    record_version: normalized.record_version,
-    origin,
-  });
-  flushServerOutbox({ dirs: STORAGE_DIRS, supabaseServer, supabaseUrl: SUPABASE_URL, timeoutMs: 2500 }).catch(() => {});
+  const safeData = { ...employees[idx] };
+  delete safeData.password_hash;
+  delete safeData.password_salt;
 
-  return res.json({ success: true, message: 'Trabajador actualizado exitosamente.', data: employees[idx] });
+  return res.json({ success: true, message: 'Trabajador actualizado exitosamente.', data: safeData });
 };
 
 const handleDeleteEmployee = (req: express.Request, res: express.Response) => {
@@ -1186,18 +1453,11 @@ const handleDeleteEmployee = (req: express.Request, res: express.Response) => {
 
   const removed = employees.splice(idx, 1)[0];
   writeJsonFile(EMPLOYEES_FILE, employees);
+  const safeRemoved = { ...removed };
+  delete safeRemoved.password_hash;
+  delete safeRemoved.password_salt;
 
-  enqueueOutboxEvent(STORAGE_DIRS, {
-    entity_type: 'trabajadores',
-    entity_id: removed.id || id,
-    operation: 'DELETE',
-    payload: { id: removed.id || id },
-    record_version: (Number(removed.record_version) || 1) + 1,
-    origin: process.env.DRAC_DATA_DIR ? 'DESKTOP' : 'WEB',
-  });
-  flushServerOutbox({ dirs: STORAGE_DIRS, supabaseServer, supabaseUrl: SUPABASE_URL, timeoutMs: 2500 }).catch(() => {});
-
-  return res.json({ success: true, message: 'Trabajador dado de baja correctamente.', data: removed });
+  return res.json({ success: true, message: 'Trabajador dado de baja correctamente.', data: safeRemoved });
 };
 
 const handleGetEmployeeProfile = (req: express.Request, res: express.Response) => {
@@ -1208,7 +1468,18 @@ const handleGetEmployeeProfile = (req: express.Request, res: express.Response) =
     return res.status(404).json({ success: false, message: 'Trabajador no encontrado en el Directorio Institucional.' });
   }
 
-  const viewerRole = String(req.headers['x-user-role'] || req.query.viewerRole || req.query.role || 'ADMIN_GENERAL');
+  const authClaims = getAuthClaims(req);
+  if (authClaims && isWorkerOnlyRole(authClaims.roles, authClaims.primary_role)) {
+    const workerCodes = getWorkerIdentityCodes(authClaims);
+    if (!workerCodes.has(String(emp.id)) && !workerCodes.has(String(emp.dni))) {
+      return res.status(403).json({
+        success: false,
+        message: 'Acceso denegado: solo puede consultar su propio perfil institucional.',
+      });
+    }
+  }
+
+  const viewerRole = authClaims?.primary_role || 'TRABAJADOR';
   const profile = buildConsolidatedEmployeeProfile({
     employee: emp,
     dependencias: readJsonFile<any[]>(DEPENDENCIAS_FILE, []),
@@ -1274,8 +1545,6 @@ app.post('/api/dependencias', (req, res) => {
   }
   writeJsonFile(DEPENDENCIAS_FILE, dependencias);
   const savedDep = idx >= 0 ? dependencias[idx] : newDep;
-  enqueueOutboxEvent(STORAGE_DIRS, { entity_type: 'dependencias', entity_id: savedDep.id, operation: 'UPSERT', payload: savedDep, record_version: nextVer });
-  triggerImmediateOutboxFlush();
   return res.status(201).json({ success: true, message: 'Dependencia guardada correctamente.', data: savedDep });
 });
 
@@ -1296,8 +1565,6 @@ app.put('/api/dependencias/:id', (req, res) => {
     record_version: nextVer,
   };
   writeJsonFile(DEPENDENCIAS_FILE, dependencias);
-  enqueueOutboxEvent(STORAGE_DIRS, { entity_type: 'dependencias', entity_id: dependencias[idx].id, operation: 'UPSERT', payload: dependencias[idx], record_version: nextVer });
-  triggerImmediateOutboxFlush();
   return res.json({ success: true, message: 'Dependencia actualizada correctamente.', data: dependencias[idx] });
 });
 
@@ -1310,8 +1577,6 @@ app.delete('/api/dependencias/:id', (req, res) => {
   }
   const removed = dependencias.splice(idx, 1)[0];
   writeJsonFile(DEPENDENCIAS_FILE, dependencias);
-  enqueueOutboxEvent(STORAGE_DIRS, { entity_type: 'dependencias', entity_id: id, operation: 'DELETE', payload: { id }, record_version: (Number(removed?.record_version) || 1) + 1 });
-  triggerImmediateOutboxFlush();
   return res.json({ success: true, message: 'Dependencia eliminada.', data: removed });
 });
 
@@ -1347,8 +1612,6 @@ app.post('/api/direcciones', (req, res) => {
   }
   writeJsonFile(DIRECCIONES_FILE, direcciones);
   const savedDir = idx >= 0 ? direcciones[idx] : newDir;
-  enqueueOutboxEvent(STORAGE_DIRS, { entity_type: 'direcciones', entity_id: savedDir.id, operation: 'UPSERT', payload: savedDir, record_version: nextVer });
-  triggerImmediateOutboxFlush();
   return res.status(201).json({ success: true, message: 'Dirección u órgano guardado correctamente.', data: savedDir });
 });
 
@@ -1369,8 +1632,6 @@ app.put('/api/direcciones/:id', (req, res) => {
     record_version: nextVer,
   };
   writeJsonFile(DIRECCIONES_FILE, direcciones);
-  enqueueOutboxEvent(STORAGE_DIRS, { entity_type: 'direcciones', entity_id: direcciones[idx].id, operation: 'UPSERT', payload: direcciones[idx], record_version: nextVer });
-  triggerImmediateOutboxFlush();
   return res.json({ success: true, message: 'Dirección u órgano actualizado.', data: direcciones[idx] });
 });
 
@@ -1383,8 +1644,6 @@ app.delete('/api/direcciones/:id', (req, res) => {
   }
   const removed = direcciones.splice(idx, 1)[0];
   writeJsonFile(DIRECCIONES_FILE, direcciones);
-  enqueueOutboxEvent(STORAGE_DIRS, { entity_type: 'direcciones', entity_id: id, operation: 'DELETE', payload: { id }, record_version: (Number(removed?.record_version) || 1) + 1 });
-  triggerImmediateOutboxFlush();
   return res.json({ success: true, message: 'Dirección u órgano eliminado.', data: removed });
 });
 
@@ -1422,8 +1681,6 @@ app.post('/api/areas', (req, res) => {
   }
   writeJsonFile(AREAS_FILE, areas);
   const savedArea = idx >= 0 ? areas[idx] : newArea;
-  enqueueOutboxEvent(STORAGE_DIRS, { entity_type: 'areas', entity_id: savedArea.id, operation: 'UPSERT', payload: savedArea, record_version: nextVer });
-  triggerImmediateOutboxFlush();
   return res.status(201).json({ success: true, message: 'Área guardada correctamente.', data: savedArea });
 });
 
@@ -1445,8 +1702,6 @@ app.put('/api/areas/:id', (req, res) => {
     record_version: nextVer,
   };
   writeJsonFile(AREAS_FILE, areas);
-  enqueueOutboxEvent(STORAGE_DIRS, { entity_type: 'areas', entity_id: areas[idx].id, operation: 'UPSERT', payload: areas[idx], record_version: nextVer });
-  triggerImmediateOutboxFlush();
   return res.json({ success: true, message: 'Área institucional actualizada.', data: areas[idx] });
 });
 
@@ -1459,8 +1714,6 @@ app.delete('/api/areas/:id', (req, res) => {
   }
   const removed = areas.splice(idx, 1)[0];
   writeJsonFile(AREAS_FILE, areas);
-  enqueueOutboxEvent(STORAGE_DIRS, { entity_type: 'areas', entity_id: id, operation: 'DELETE', payload: { id }, record_version: (Number(removed?.record_version) || 1) + 1 });
-  triggerImmediateOutboxFlush();
   return res.json({ success: true, message: 'Área eliminada.', data: removed });
 });
 
@@ -1494,8 +1747,6 @@ app.post('/api/cargos', (req, res) => {
   }
   writeJsonFile(CARGOS_FILE, cargos);
   const savedCargo = idx >= 0 ? cargos[idx] : newCargo;
-  enqueueOutboxEvent(STORAGE_DIRS, { entity_type: 'cargos', entity_id: savedCargo.id, operation: 'UPSERT', payload: savedCargo, record_version: nextVer });
-  triggerImmediateOutboxFlush();
   return res.status(201).json({ success: true, message: 'Cargo guardado correctamente.', data: savedCargo });
 });
 
@@ -1515,8 +1766,6 @@ app.put('/api/cargos/:id', (req, res) => {
     record_version: nextVer,
   };
   writeJsonFile(CARGOS_FILE, cargos);
-  enqueueOutboxEvent(STORAGE_DIRS, { entity_type: 'cargos', entity_id: cargos[idx].id, operation: 'UPSERT', payload: cargos[idx], record_version: nextVer });
-  triggerImmediateOutboxFlush();
   return res.json({ success: true, message: 'Cargo institucional actualizado.', data: cargos[idx] });
 });
 
@@ -1529,8 +1778,6 @@ app.delete('/api/cargos/:id', (req, res) => {
   }
   const removed = cargos.splice(idx, 1)[0];
   writeJsonFile(CARGOS_FILE, cargos);
-  enqueueOutboxEvent(STORAGE_DIRS, { entity_type: 'cargos', entity_id: id, operation: 'DELETE', payload: { id }, record_version: (Number(removed?.record_version) || 1) + 1 });
-  triggerImmediateOutboxFlush();
   return res.json({ success: true, message: 'Cargo institucional eliminado.', data: removed });
 });
 
@@ -1559,8 +1806,6 @@ app.post('/api/responsables', (req, res) => {
   else resp.push(newResp);
   writeJsonFile(RESPONSABLES_FILE, resp);
   const savedResp = idx >= 0 ? resp[idx] : newResp;
-  enqueueOutboxEvent(STORAGE_DIRS, { entity_type: 'responsables', entity_id: savedResp.id, operation: 'UPSERT', payload: savedResp, record_version: nextVer });
-  triggerImmediateOutboxFlush();
   return res.status(201).json({ success: true, message: 'Responsable asignado correctamente.', data: savedResp });
 });
 
@@ -1584,19 +1829,14 @@ app.put('/api/responsables/:id', (req, res) => {
     record_version: nextVer,
   };
   writeJsonFile(RESPONSABLES_FILE, resp);
-  enqueueOutboxEvent(STORAGE_DIRS, { entity_type: 'responsables', entity_id: resp[idx].id, operation: 'UPSERT', payload: resp[idx], record_version: nextVer });
-  triggerImmediateOutboxFlush();
   return res.json({ success: true, message: 'Responsable actualizado.', data: resp[idx] });
 });
 
 app.delete('/api/responsables/:id', (req, res) => {
   const { id } = req.params;
   const resp = readJsonFile<any[]>(RESPONSABLES_FILE, []);
-  const removed = resp.find((r) => r.id === id);
   const filtered = resp.filter((r) => r.id !== id);
   writeJsonFile(RESPONSABLES_FILE, filtered);
-  enqueueOutboxEvent(STORAGE_DIRS, { entity_type: 'responsables', entity_id: id, operation: 'DELETE', payload: { id }, record_version: (Number(removed?.record_version) || 1) + 1 });
-  triggerImmediateOutboxFlush();
   return res.json({ success: true, message: 'Designación eliminada.' });
 });
 
@@ -1638,28 +1878,16 @@ app.post('/api/turnos', (req, res) => {
   }
   writeJsonFile(TURNOS_FILE, turnos);
 
-  enqueueOutboxEvent(STORAGE_DIRS, {
-    entity_type: 'turnos',
-    entity_id: newTurno.id,
-    operation: 'UPSERT',
-    payload: newTurno,
-    record_version: newTurno.record_version,
-  });
-  triggerImmediateOutboxFlush();
-
-  // Replicar en Supabase PostgreSQL de manera asíncrona
-  try {
-    Promise.resolve(
-      supabaseServer.from('turnos').upsert({
-        id: newTurno.id,
-        codigo: newTurno.code,
-        nombre: newTurno.name,
-        hora_inicio: newTurno.start_time,
-        hora_fin: newTurno.end_time,
-        tolerancia_minutos: newTurno.tolerance_minutes,
-      })
+  if (isPostgresConfigured()) {
+    pgQuery(
+      `INSERT INTO turnos (id, codigo, nombre, hora_inicio, hora_fin, tolerancia_minutos)
+       VALUES ($1, $2, $3, $4::time, $5::time, $6)
+       ON CONFLICT (id) DO UPDATE SET
+         codigo = EXCLUDED.codigo, nombre = EXCLUDED.nombre, hora_inicio = EXCLUDED.hora_inicio,
+         hora_fin = EXCLUDED.hora_fin, tolerancia_minutos = EXCLUDED.tolerancia_minutos, updated_at = CURRENT_TIMESTAMP`,
+      [newTurno.id, newTurno.code, newTurno.name, newTurno.start_time, newTurno.end_time, newTurno.tolerance_minutes]
     ).catch(() => {});
-  } catch (_) {}
+  }
 
   return res.status(201).json({ success: true, message: 'Turno guardado correctamente.', data: newTurno });
 });
@@ -1683,27 +1911,16 @@ app.put('/api/turnos/:id', (req, res) => {
   };
   writeJsonFile(TURNOS_FILE, turnos);
 
-  enqueueOutboxEvent(STORAGE_DIRS, {
-    entity_type: 'turnos',
-    entity_id: turnos[idx].id,
-    operation: 'UPSERT',
-    payload: turnos[idx],
-    record_version: nextVer,
-  });
-  triggerImmediateOutboxFlush();
-
-  try {
-    Promise.resolve(
-      supabaseServer.from('turnos').upsert({
-        id: turnos[idx].id,
-        codigo: turnos[idx].code,
-        nombre: turnos[idx].name,
-        hora_inicio: turnos[idx].start_time,
-        hora_fin: turnos[idx].end_time,
-        tolerancia_minutos: turnos[idx].tolerance_minutes,
-      })
+  if (isPostgresConfigured()) {
+    pgQuery(
+      `INSERT INTO turnos (id, codigo, nombre, hora_inicio, hora_fin, tolerancia_minutos)
+       VALUES ($1, $2, $3, $4::time, $5::time, $6)
+       ON CONFLICT (id) DO UPDATE SET
+         codigo = EXCLUDED.codigo, nombre = EXCLUDED.nombre, hora_inicio = EXCLUDED.hora_inicio,
+         hora_fin = EXCLUDED.hora_fin, tolerancia_minutos = EXCLUDED.tolerancia_minutos, updated_at = CURRENT_TIMESTAMP`,
+      [turnos[idx].id, turnos[idx].code, turnos[idx].name, turnos[idx].start_time, turnos[idx].end_time, turnos[idx].tolerance_minutes]
     ).catch(() => {});
-  } catch (_) {}
+  }
 
   return res.json({ success: true, message: 'Turno actualizado exitosamente.', data: turnos[idx] });
 });
@@ -1718,18 +1935,9 @@ app.delete('/api/turnos/:id', (req, res) => {
   const removed = turnos.splice(idx, 1)[0];
   writeJsonFile(TURNOS_FILE, turnos);
 
-  enqueueOutboxEvent(STORAGE_DIRS, {
-    entity_type: 'turnos',
-    entity_id: id,
-    operation: 'DELETE',
-    payload: { id },
-    record_version: (Number(removed?.record_version) || 1) + 1,
-  });
-  triggerImmediateOutboxFlush();
-
-  try {
-    Promise.resolve(supabaseServer.from('turnos').delete().eq('id', id)).catch(() => {});
-  } catch (_) {}
+  if (isPostgresConfigured()) {
+    pgQuery(`DELETE FROM turnos WHERE id = $1`, [id]).catch(() => {});
+  }
 
   return res.json({ success: true, message: 'Turno eliminado correctamente.', data: removed });
 });
@@ -1780,29 +1988,16 @@ app.post('/api/horarios', (req, res) => {
   }
   writeJsonFile(HORARIOS_FILE, horarios);
 
-  enqueueOutboxEvent(STORAGE_DIRS, {
-    entity_type: 'horarios',
-    entity_id: newHorario.id,
-    operation: 'UPSERT',
-    payload: newHorario,
-    record_version: newHorario.record_version,
-  });
-  triggerImmediateOutboxFlush();
-
-  // Replicar en Supabase PostgreSQL de manera asíncrona
-  try {
-    Promise.resolve(
-      supabaseServer.from('horarios').upsert({
-        id: newHorario.id,
-        codigo: newHorario.code,
-        nombre: newHorario.name,
-        total_turnos: newHorario.turn_count,
-        turno1_id: newHorario.turno1_id,
-        turno2_id: newHorario.turn_count === 2 && newHorario.turno2_id ? newHorario.turno2_id : null,
-        activo: newHorario.active,
-      })
+  if (isPostgresConfigured()) {
+    pgQuery(
+      `INSERT INTO horarios (id, codigo, nombre, total_turnos, turno1_id, turno2_id, activo)
+       VALUES ($1, $2, $3, $4, $5, $6, $7)
+       ON CONFLICT (id) DO UPDATE SET
+         codigo = EXCLUDED.codigo, nombre = EXCLUDED.nombre, total_turnos = EXCLUDED.total_turnos,
+         turno1_id = EXCLUDED.turno1_id, turno2_id = EXCLUDED.turno2_id, activo = EXCLUDED.activo, updated_at = CURRENT_TIMESTAMP`,
+      [newHorario.id, newHorario.code, newHorario.name, newHorario.turn_count, newHorario.turno1_id, newHorario.turn_count === 2 && newHorario.turno2_id ? newHorario.turno2_id : null, newHorario.active]
     ).catch(() => {});
-  } catch (_) {}
+  }
 
   return res.status(201).json({ success: true, message: 'Horario guardado correctamente.', data: newHorario });
 });
@@ -1824,28 +2019,16 @@ app.put('/api/horarios/:id', (req, res) => {
   };
   writeJsonFile(HORARIOS_FILE, horarios);
 
-  enqueueOutboxEvent(STORAGE_DIRS, {
-    entity_type: 'horarios',
-    entity_id: horarios[idx].id,
-    operation: 'UPSERT',
-    payload: horarios[idx],
-    record_version: nextVer,
-  });
-  triggerImmediateOutboxFlush();
-
-  try {
-    Promise.resolve(
-      supabaseServer.from('horarios').upsert({
-        id: horarios[idx].id,
-        codigo: horarios[idx].code,
-        nombre: horarios[idx].name,
-        total_turnos: horarios[idx].turn_count,
-        turno1_id: horarios[idx].turno1_id,
-        turno2_id: horarios[idx].turn_count === 2 && horarios[idx].turno2_id ? horarios[idx].turno2_id : null,
-        activo: horarios[idx].active,
-      })
+  if (isPostgresConfigured()) {
+    pgQuery(
+      `INSERT INTO horarios (id, codigo, nombre, total_turnos, turno1_id, turno2_id, activo)
+       VALUES ($1, $2, $3, $4, $5, $6, $7)
+       ON CONFLICT (id) DO UPDATE SET
+         codigo = EXCLUDED.codigo, nombre = EXCLUDED.nombre, total_turnos = EXCLUDED.total_turnos,
+         turno1_id = EXCLUDED.turno1_id, turno2_id = EXCLUDED.turno2_id, activo = EXCLUDED.activo, updated_at = CURRENT_TIMESTAMP`,
+      [horarios[idx].id, horarios[idx].code, horarios[idx].name, horarios[idx].turn_count, horarios[idx].turno1_id, horarios[idx].turn_count === 2 && horarios[idx].turno2_id ? horarios[idx].turno2_id : null, horarios[idx].active]
     ).catch(() => {});
-  } catch (_) {}
+  }
 
   return res.json({ success: true, message: 'Horario actualizado exitosamente.', data: horarios[idx] });
 });
@@ -1860,18 +2043,9 @@ app.delete('/api/horarios/:id', (req, res) => {
   const removed = horarios.splice(idx, 1)[0];
   writeJsonFile(HORARIOS_FILE, horarios);
 
-  enqueueOutboxEvent(STORAGE_DIRS, {
-    entity_type: 'horarios',
-    entity_id: id,
-    operation: 'DELETE',
-    payload: { id },
-    record_version: (Number(removed?.record_version) || 1) + 1,
-  });
-  triggerImmediateOutboxFlush();
-
-  try {
-    Promise.resolve(supabaseServer.from('horarios').delete().eq('id', id)).catch(() => {});
-  } catch (_) {}
+  if (isPostgresConfigured()) {
+    pgQuery(`DELETE FROM horarios WHERE id = $1`, [id]).catch(() => {});
+  }
 
   return res.json({ success: true, message: 'Horario eliminado exitosamente.', data: removed });
 });
@@ -1947,31 +2121,17 @@ app.post('/api/asignacion-horarios', (req, res) => {
   }
   writeJsonFile(ASIGNACIONES_FILE, asignaciones);
 
-  enqueueOutboxEvent(STORAGE_DIRS, {
-    entity_type: 'asignacion_horarios',
-    entity_id: newAsignacion.id,
-    operation: 'UPSERT',
-    payload: newAsignacion,
-    record_version: nextVer,
-  });
-  triggerImmediateOutboxFlush();
-
-  // Replicar en Supabase PostgreSQL de manera asíncrona
-  try {
-    Promise.resolve(
-      supabaseServer.from('asignacion_horarios').upsert({
-        id: newAsignacion.id,
-        trabajador_id: newAsignacion.employee_id,
-        horario_id: newAsignacion.horario_id,
-        fecha_inicio: newAsignacion.fecha_inicio,
-        fecha_fin: newAsignacion.fecha_fin || null,
-        tipo_asignacion: newAsignacion.tipo_asignacion,
-        motivo: newAsignacion.motivo,
-        documento_sustento: newAsignacion.documento_sustento,
-        activo: newAsignacion.activo,
-      })
+  if (isPostgresConfigured()) {
+    pgQuery(
+      `INSERT INTO asignacion_horarios (id, trabajador_id, horario_id, fecha_inicio, fecha_fin, tipo_asignacion, motivo, documento_sustento, activo)
+       VALUES ($1, $2, $3, $4::date, $5::date, $6, $7, $8, $9)
+       ON CONFLICT (id) DO UPDATE SET
+         horario_id = EXCLUDED.horario_id, fecha_inicio = EXCLUDED.fecha_inicio, fecha_fin = EXCLUDED.fecha_fin,
+         tipo_asignacion = EXCLUDED.tipo_asignacion, motivo = EXCLUDED.motivo, documento_sustento = EXCLUDED.documento_sustento,
+         activo = EXCLUDED.activo, updated_at = CURRENT_TIMESTAMP`,
+      [newAsignacion.id, newAsignacion.employee_id, newAsignacion.horario_id, newAsignacion.fecha_inicio, newAsignacion.fecha_fin || null, newAsignacion.tipo_asignacion, newAsignacion.motivo, newAsignacion.documento_sustento, newAsignacion.activo]
     ).catch(() => {});
-  } catch (_) {}
+  }
 
   return res.status(201).json({
     success: true,
@@ -1999,30 +2159,17 @@ app.put('/api/asignacion-horarios/:id', (req, res) => {
   };
   writeJsonFile(ASIGNACIONES_FILE, asignaciones);
 
-  enqueueOutboxEvent(STORAGE_DIRS, {
-    entity_type: 'asignacion_horarios',
-    entity_id: asignaciones[idx].id,
-    operation: 'UPSERT',
-    payload: asignaciones[idx],
-    record_version: nextVer,
-  });
-  triggerImmediateOutboxFlush();
-
-  try {
-    Promise.resolve(
-      supabaseServer.from('asignacion_horarios').upsert({
-        id: asignaciones[idx].id,
-        trabajador_id: asignaciones[idx].employee_id,
-        horario_id: asignaciones[idx].horario_id,
-        fecha_inicio: asignaciones[idx].fecha_inicio,
-        fecha_fin: asignaciones[idx].fecha_fin || null,
-        tipo_asignacion: asignaciones[idx].tipo_asignacion,
-        motivo: asignaciones[idx].motivo,
-        documento_sustento: asignaciones[idx].documento_sustento,
-        activo: asignaciones[idx].activo,
-      })
+  if (isPostgresConfigured()) {
+    pgQuery(
+      `INSERT INTO asignacion_horarios (id, trabajador_id, horario_id, fecha_inicio, fecha_fin, tipo_asignacion, motivo, documento_sustento, activo)
+       VALUES ($1, $2, $3, $4::date, $5::date, $6, $7, $8, $9)
+       ON CONFLICT (id) DO UPDATE SET
+         horario_id = EXCLUDED.horario_id, fecha_inicio = EXCLUDED.fecha_inicio, fecha_fin = EXCLUDED.fecha_fin,
+         tipo_asignacion = EXCLUDED.tipo_asignacion, motivo = EXCLUDED.motivo, documento_sustento = EXCLUDED.documento_sustento,
+         activo = EXCLUDED.activo, updated_at = CURRENT_TIMESTAMP`,
+      [asignaciones[idx].id, asignaciones[idx].employee_id, asignaciones[idx].horario_id, asignaciones[idx].fecha_inicio, asignaciones[idx].fecha_fin || null, asignaciones[idx].tipo_asignacion, asignaciones[idx].motivo, asignaciones[idx].documento_sustento, asignaciones[idx].activo]
     ).catch(() => {});
-  } catch (_) {}
+  }
 
   return res.json({ success: true, message: 'Asignación actualizada exitosamente.', data: asignaciones[idx] });
 });
@@ -2037,18 +2184,9 @@ app.delete('/api/asignacion-horarios/:id', (req, res) => {
   const removed = asignaciones.splice(idx, 1)[0];
   writeJsonFile(ASIGNACIONES_FILE, asignaciones);
 
-  enqueueOutboxEvent(STORAGE_DIRS, {
-    entity_type: 'asignacion_horarios',
-    entity_id: id,
-    operation: 'DELETE',
-    payload: { id },
-    record_version: (Number(removed?.record_version) || 1) + 1,
-  });
-  triggerImmediateOutboxFlush();
-
-  try {
-    Promise.resolve(supabaseServer.from('asignacion_horarios').delete().eq('id', id)).catch(() => {});
-  } catch (_) {}
+  if (isPostgresConfigured()) {
+    pgQuery(`DELETE FROM asignacion_horarios WHERE id = $1`, [id]).catch(() => {});
+  }
 
   return res.json({ success: true, message: 'Asignación eliminada correctamente.', data: removed });
 });
@@ -2112,13 +2250,29 @@ app.post('/api/asignacion-horarios/bulk', (req, res) => {
 // 1.7 PAPELETAS DE SALIDA API (CRUD Persistente y Normalizado)
 // ---------------------------------------------------------------------------
 app.get('/api/papeletas', (req, res) => {
-  const paps = readJsonFile<any[]>(PAPELETAS_FILE, []);
+  let paps = readJsonFile<any[]>(PAPELETAS_FILE, []);
+  const authClaims = getAuthClaims(req);
+  if (authClaims && isWorkerOnlyRole(authClaims.roles, authClaims.primary_role)) {
+    const workerCodes = getWorkerIdentityCodes(authClaims);
+    paps = paps.filter(
+      (p) =>
+        (p.employee_id && workerCodes.has(String(p.employee_id).trim())) ||
+        (p.employee_dni && workerCodes.has(String(p.employee_dni).trim()))
+    );
+  }
   return res.json({ success: true, count: paps.length, data: paps });
 });
 
 app.post('/api/papeletas', (req, res) => {
   const paps = readJsonFile<any[]>(PAPELETAS_FILE, []);
   const body = req.body || {};
+  const authClaims = getAuthClaims(req);
+  if (authClaims && isWorkerOnlyRole(authClaims.roles, authClaims.primary_role)) {
+    if (body.employee_id && body.employee_id !== authClaims.trabajador_id) {
+      return res.status(403).json({ success: false, message: 'Solo puede registrar papeletas a su propio nombre.' });
+    }
+    body.employee_id = authClaims.trabajador_id;
+  }
 
   const newPap = {
     ...body,
@@ -2144,35 +2298,22 @@ app.post('/api/papeletas', (req, res) => {
   }
   writeJsonFile(PAPELETAS_FILE, paps);
 
-  enqueueOutboxEvent(STORAGE_DIRS, {
-    entity_type: 'papeletas_salida',
-    entity_id: newPap.id,
-    operation: 'UPSERT',
-    payload: newPap,
-    record_version: nextVer,
-  });
-  triggerImmediateOutboxFlush();
-
-  // Replicar en Supabase
-  try {
-    Promise.resolve(
-      supabaseServer.from('papeletas').upsert({
-        id: newPap.id,
-        codigo: newPap.code,
-        trabajador_id: newPap.employee_id,
-        motivo: newPap.motivo,
-        fundamentacion: newPap.destino || newPap.fundamentacion || '',
-        fecha: newPap.fecha,
-        hora_salida_estimada: newPap.hora_estimada_salida,
-        hora_retorno_estimada: newPap.hora_estimada_retorno,
-        hora_real_salida: newPap.hora_real_salida,
-        hora_real_retorno: newPap.hora_real_retorno,
-        estado: newPap.status,
-        created_at: newPap.created_at,
-        updated_at: newPap.updated_at,
-      })
-    );
-  } catch (_) {}
+  if (isPostgresConfigured()) {
+    pgQuery(
+      `INSERT INTO papeletas (id, codigo, trabajador_id, motivo, fundamentacion, fecha, hora_salida_estimada, hora_retorno_estimada, hora_real_salida, hora_real_retorno, estado, created_at, updated_at)
+       VALUES ($1,$2,$3,$4,$5,$6::date,$7::time,$8::time,$9::time,$10::time,$11,$12,$13)
+       ON CONFLICT (id) DO UPDATE SET
+         estado = EXCLUDED.estado, hora_real_salida = EXCLUDED.hora_real_salida,
+         hora_real_retorno = EXCLUDED.hora_real_retorno, updated_at = EXCLUDED.updated_at`,
+      [
+        newPap.id, newPap.code, newPap.employee_id, newPap.motivo || 'COMISION_SERVICIO',
+        newPap.destino || newPap.fundamentacion || '', newPap.fecha,
+        newPap.hora_estimada_salida || null, newPap.hora_estimada_retorno || null,
+        newPap.hora_real_salida || null, newPap.hora_real_retorno || null,
+        newPap.status || 'PENDING_BOSS', newPap.created_at, newPap.updated_at,
+      ]
+    ).catch(() => {});
+  }
 
   return res.status(201).json({ success: true, message: 'Papeleta guardada correctamente.', data: newPap });
 });
@@ -2194,24 +2335,12 @@ app.put('/api/papeletas/:id', (req, res) => {
   };
   writeJsonFile(PAPELETAS_FILE, paps);
 
-  enqueueOutboxEvent(STORAGE_DIRS, {
-    entity_type: 'papeletas_salida',
-    entity_id: paps[idx].id,
-    operation: 'UPSERT',
-    payload: paps[idx],
-    record_version: nextVer,
-  });
-  triggerImmediateOutboxFlush();
-
-  try {
-    Promise.resolve(supabaseServer.from('papeletas').upsert({
-      id: paps[idx].id,
-      estado: paps[idx].status,
-      hora_real_salida: paps[idx].hora_real_salida,
-      hora_real_retorno: paps[idx].hora_real_retorno,
-      updated_at: paps[idx].updated_at,
-    }));
-  } catch (_) {}
+  if (isPostgresConfigured()) {
+    pgQuery(
+      `UPDATE papeletas SET estado = $1, hora_real_salida = $2::time, hora_real_retorno = $3::time, updated_at = $4 WHERE id = $5`,
+      [paps[idx].status, paps[idx].hora_real_salida || null, paps[idx].hora_real_retorno || null, paps[idx].updated_at, paps[idx].id]
+    ).catch(() => {});
+  }
 
   return res.json({ success: true, message: 'Papeleta actualizada exitosamente.', data: paps[idx] });
 });
@@ -2225,15 +2354,9 @@ app.delete('/api/papeletas/:id', (req, res) => {
   }
   const removed = paps.splice(idx, 1)[0];
   writeJsonFile(PAPELETAS_FILE, paps);
-
-  enqueueOutboxEvent(STORAGE_DIRS, {
-    entity_type: 'papeletas_salida',
-    entity_id: id,
-    operation: 'DELETE',
-    payload: { id },
-    record_version: (Number(removed?.record_version) || 1) + 1,
-  });
-  triggerImmediateOutboxFlush();
+  if (isPostgresConfigured()) {
+    pgQuery(`DELETE FROM papeletas WHERE id = $1`, [id]).catch(() => {});
+  }
 
   return res.json({ success: true, message: 'Papeleta eliminada.', data: removed });
 });
@@ -2242,13 +2365,29 @@ app.delete('/api/papeletas/:id', (req, res) => {
 // 1.8 VACACIONES API (CRUD Persistente y Normalizado)
 // ---------------------------------------------------------------------------
 app.get('/api/vacaciones', (req, res) => {
-  const vacs = readJsonFile<any[]>(VACACIONES_FILE, []);
+  let vacs = readJsonFile<any[]>(VACACIONES_FILE, []);
+  const authClaims = getAuthClaims(req);
+  if (authClaims && isWorkerOnlyRole(authClaims.roles, authClaims.primary_role)) {
+    const workerCodes = getWorkerIdentityCodes(authClaims);
+    vacs = vacs.filter(
+      (v) =>
+        (v.employee_id && workerCodes.has(String(v.employee_id).trim())) ||
+        (v.employee_dni && workerCodes.has(String(v.employee_dni).trim()))
+    );
+  }
   return res.json({ success: true, count: vacs.length, data: vacs });
 });
 
 app.post('/api/vacaciones', (req, res) => {
   const vacs = readJsonFile<any[]>(VACACIONES_FILE, []);
   const body = req.body || {};
+  const authClaims = getAuthClaims(req);
+  if (authClaims && isWorkerOnlyRole(authClaims.roles, authClaims.primary_role)) {
+    if (body.employee_id && body.employee_id !== authClaims.trabajador_id) {
+      return res.status(403).json({ success: false, message: 'Solo puede registrar vacaciones a su propio nombre.' });
+    }
+    body.employee_id = authClaims.trabajador_id;
+  }
 
   const newVac = {
     ...body,
@@ -2274,15 +2413,6 @@ app.post('/api/vacaciones', (req, res) => {
   }
   writeJsonFile(VACACIONES_FILE, vacs);
 
-  enqueueOutboxEvent(STORAGE_DIRS, {
-    entity_type: 'vacaciones',
-    entity_id: newVac.id,
-    operation: 'UPSERT',
-    payload: newVac,
-    record_version: nextVer,
-  });
-  triggerImmediateOutboxFlush();
-
   return res.status(201).json({ success: true, message: 'Solicitud de vacación guardada correctamente.', data: newVac });
 });
 
@@ -2303,15 +2433,6 @@ app.put('/api/vacaciones/:id', (req, res) => {
   };
   writeJsonFile(VACACIONES_FILE, vacs);
 
-  enqueueOutboxEvent(STORAGE_DIRS, {
-    entity_type: 'vacaciones',
-    entity_id: vacs[idx].id,
-    operation: 'UPSERT',
-    payload: vacs[idx],
-    record_version: nextVer,
-  });
-  triggerImmediateOutboxFlush();
-
   return res.json({ success: true, message: 'Registro de vacación actualizado.', data: vacs[idx] });
 });
 
@@ -2324,15 +2445,6 @@ app.delete('/api/vacaciones/:id', (req, res) => {
   }
   const removed = vacs.splice(idx, 1)[0];
   writeJsonFile(VACACIONES_FILE, vacs);
-
-  enqueueOutboxEvent(STORAGE_DIRS, {
-    entity_type: 'vacaciones',
-    entity_id: id,
-    operation: 'DELETE',
-    payload: { id },
-    record_version: (Number(removed?.record_version) || 1) + 1,
-  });
-  triggerImmediateOutboxFlush();
 
   return res.json({ success: true, message: 'Registro de vacación eliminado.', data: removed });
 });
@@ -2371,8 +2483,6 @@ app.post('/api/encargaturas', (req, res) => {
   }
   writeJsonFile(ENCARGATURAS_FILE, encs);
   const savedEnc = idx >= 0 ? encs[idx] : newEnc;
-  enqueueOutboxEvent(STORAGE_DIRS, { entity_type: 'encargaturas', entity_id: savedEnc.id, operation: 'UPSERT', payload: savedEnc, record_version: nextVer });
-  triggerImmediateOutboxFlush();
 
   return res.status(201).json({ success: true, message: 'Encargatura guardada correctamente.', data: savedEnc });
 });
@@ -2393,8 +2503,6 @@ app.put('/api/encargaturas/:id', (req, res) => {
     record_version: nextVer,
   };
   writeJsonFile(ENCARGATURAS_FILE, encs);
-  enqueueOutboxEvent(STORAGE_DIRS, { entity_type: 'encargaturas', entity_id: encs[idx].id, operation: 'UPSERT', payload: encs[idx], record_version: nextVer });
-  triggerImmediateOutboxFlush();
   return res.json({ success: true, message: 'Encargatura actualizada.', data: encs[idx] });
 });
 
@@ -2407,8 +2515,6 @@ app.delete('/api/encargaturas/:id', (req, res) => {
   }
   const removed = encs.splice(idx, 1)[0];
   writeJsonFile(ENCARGATURAS_FILE, encs);
-  enqueueOutboxEvent(STORAGE_DIRS, { entity_type: 'encargaturas', entity_id: id, operation: 'DELETE', payload: { id }, record_version: (Number(removed?.record_version) || 1) + 1 });
-  triggerImmediateOutboxFlush();
   return res.json({ success: true, message: 'Encargatura eliminada.', data: removed });
 });
 
@@ -2777,83 +2883,87 @@ function upsertAttendanceFromIdentifiedPunch(
   }
 }
 
-async function persistRawPunchesToSupabase(records: any[]): Promise<{ dbSaved: boolean; dbError: string | null }> {
+function normalizePgPunchSource(raw?: string): 'TCP' | 'ADMS' | 'BIOTIME' {
+  const s = String(raw || '').toUpperCase();
+  if (s.includes('ADMS') || s.includes('ICLOCK') || s.includes('PUSH')) return 'ADMS';
+  if (s.includes('BIOTIME')) return 'BIOTIME';
+  return 'TCP';
+}
+
+function normalizePgPunchTimestamp(raw: string): string {
+  const s = String(raw || '').trim();
+  const parsed = new Date(
+    s.includes('T') || s.endsWith('Z') || /[+-]\d{2}:\d{2}$/.test(s)
+      ? s
+      : s.replace(' ', 'T') + '-05:00'
+  );
+  return Number.isNaN(parsed.getTime()) ? new Date().toISOString() : parsed.toISOString();
+}
+
+async function persistRawPunchesToPostgres(records: any[]): Promise<{ dbSaved: boolean; dbError: string | null }> {
   if (!records || records.length === 0) return { dbSaved: true, dbError: null };
-  if (
-    !SUPABASE_URL ||
-    SUPABASE_URL.includes('rfqgmoremevypexrrsyf.supabase.co') ||
-    SUPABASE_URL.includes('your-project-ref.supabase.co')
-  ) {
-    return {
-      dbSaved: false,
-      dbError: 'Instancia Supabase por defecto no configurada (URL de ejemplo inexistente). Guardado localmente.',
-    };
+  if (!isPostgresConfigured()) {
+    return { dbSaved: isDevNoDbMode(), dbError: null };
   }
   try {
-    const fullRows = records.map((r) => ({
-      id: r.id,
-      device_id: r.device_id || 'dev-01',
-      device_sn: r.device_sn,
-      device_name: r.device_name,
-      employee_dni: r.employee_dni,
-      employee_code: r.employee_code,
-      employee_name: r.employee_name,
-      timestamp: r.timestamp,
-      punch_type: r.punch_type || 'AUTO',
-      punch_state: Number(r.punch_state ?? 0),
-      verify_mode: r.verify_mode || 'FINGERPRINT',
-      processed: Boolean(r.processed),
-      validation_status: r.validation_status || 'VALIDA',
-      source: r.source,
-      raw_payload: r.raw_payload || null,
-    }));
-
-    const CHUNK_SIZE = 250;
-    for (let i = 0; i < fullRows.length; i += CHUNK_SIZE) {
-      const chunk = fullRows.slice(i, i + CHUNK_SIZE);
-      const sbRes: any = await withServerTimeout(
-        Promise.resolve(
-          supabaseServer.from('marcaciones_raw').upsert(chunk, { onConflict: 'id' })
-        ),
-        5000,
-        'Timeout guardando lote de marcaciones en Supabase PostgreSQL'
+    for (const r of records) {
+      const pgTs = normalizePgPunchTimestamp(r.timestamp);
+      const pgSource = normalizePgPunchSource(r.source);
+      await pgQuery(
+        `INSERT INTO marcaciones_raw (
+           id, device_id, device_sn, device_name, employee_id, employee_codigo_drac,
+           employee_dni, employee_code, employee_name, timestamp, punch_type, punch_state,
+           verify_mode, verify_type, processed, validation_status,
+           estado_validez, motivo_descarte, ventana_asignada, vinculo_estado,
+           source, raw_payload
+         ) VALUES (
+           $1, $2, $3, $4, $5, $6,
+           $7, $8, $9, $10::timestamptz, $11, $12,
+           $13, $14, $15, $16,
+           $17, $18, $19, $20,
+           $21, $22::jsonb
+         )
+         ON CONFLICT (device_sn, employee_code, timestamp) DO UPDATE SET
+           employee_id = COALESCE(EXCLUDED.employee_id, marcaciones_raw.employee_id),
+           employee_dni = COALESCE(EXCLUDED.employee_dni, marcaciones_raw.employee_dni),
+           employee_codigo_drac = COALESCE(EXCLUDED.employee_codigo_drac, marcaciones_raw.employee_codigo_drac),
+           employee_name = COALESCE(EXCLUDED.employee_name, marcaciones_raw.employee_name),
+           vinculo_estado = COALESCE(EXCLUDED.vinculo_estado, marcaciones_raw.vinculo_estado),
+           estado_validez = COALESCE(EXCLUDED.estado_validez, marcaciones_raw.estado_validez),
+           motivo_descarte = EXCLUDED.motivo_descarte,
+           ventana_asignada = COALESCE(EXCLUDED.ventana_asignada, marcaciones_raw.ventana_asignada),
+           processed = (marcaciones_raw.processed OR EXCLUDED.processed),
+           validation_status = CASE WHEN EXCLUDED.employee_id IS NOT NULL THEN 'VALIDA' ELSE marcaciones_raw.validation_status END,
+           updated_at = CURRENT_TIMESTAMP`,
+        [
+          r.id,
+          r.device_id || 'dev-01',
+          r.device_sn,
+          r.device_name || null,
+          r.employee_id || null,
+          r.employee_codigo_drac || null,
+          r.employee_dni || null,
+          r.employee_code,
+          r.employee_name || null,
+          pgTs,
+          r.punch_type || 'AUTO',
+          Number(r.punch_state ?? 0),
+          r.verify_mode || 'FINGERPRINT',
+          r.verify_type || r.verify_mode || 'FINGERPRINT',
+          Boolean(r.processed),
+          r.validation_status || 'VALIDA',
+          r.estado_validez || (r.employee_id ? 'PENDIENTE' : 'PENDIENTE'),
+          r.motivo_descarte || (r.employee_id ? null : 'SIN_VINCULAR'),
+          r.ventana_asignada || null,
+          r.vinculo_estado || (r.employee_id ? 'VINCULADO' : 'SIN_VINCULAR'),
+          pgSource,
+          r.raw_payload ? JSON.stringify(r.raw_payload) : null,
+        ]
       );
-
-      if (!sbRes?.error) continue;
-
-      const errMsg = String(sbRes.error.message || '');
-      if (errMsg.includes('column') || sbRes.error.code === '42703' || sbRes.error.code === 'PGRST204') {
-        const coreChunk = records.slice(i, i + CHUNK_SIZE).map((r) => ({
-          id: r.id,
-          device_id: r.device_id || 'dev-01',
-          device_sn: r.device_sn,
-          device_name: r.device_name,
-          employee_dni: r.employee_dni || r.employee_code,
-          timestamp: r.timestamp,
-          punch_type: r.punch_type || 'AUTO',
-          verify_mode: r.verify_mode || 'FINGERPRINT',
-          processed: Boolean(r.processed),
-          validation_status: r.validation_status || 'VALIDA',
-          raw_payload: r.raw_payload || null,
-        }));
-        const retryRes: any = await withServerTimeout(
-          Promise.resolve(
-            supabaseServer.from('marcaciones_raw').upsert(coreChunk, { onConflict: 'id' })
-          ),
-          5000,
-          'Timeout guardando marcaciones base en Supabase PostgreSQL'
-        );
-        if (retryRes?.error) {
-          return { dbSaved: false, dbError: retryRes.error.message || errMsg };
-        }
-      } else {
-        return { dbSaved: false, dbError: errMsg || 'Error SQL Supabase en marcaciones_raw' };
-      }
     }
-
     return { dbSaved: true, dbError: null };
   } catch (err: any) {
-    return { dbSaved: false, dbError: err?.message || 'Sin conexión hacia Supabase PostgreSQL' };
+    return { dbSaved: false, dbError: err?.message || 'Error guardando marcaciones en PostgreSQL central.' };
   }
 }
 
@@ -2883,13 +2993,17 @@ async function integrateRealPunchesIntoSystem(
     };
   }
 
+  let nextSeqId = ensureMonotonicSeqIds(storedPunches);
+
   // Idempotencia estricta por (device_sn + employee_code + timestamp)
   const existingKeys = new Set(
-    storedPunches.map((p) => `${p.device_sn || ''}_${p.employee_code || p.employee_dni}_${p.timestamp}`)
+    storedPunches.map(
+      (p) =>
+        `${String(p.device_sn || '').toUpperCase()}_${p.employee_code || p.employee_dni}_${normalizeTimestamp(p.timestamp) || p.timestamp}`
+    )
   );
   const employees = readJsonFile<any[]>(EMPLOYEES_FILE, []);
-  const deviceUsers = readJsonFile<BiometricDeviceUser[]>(DEVICE_USERS_FILE, []);
-  const existingAttendance = readJsonFile<any[]>(ATTENDANCE_FILE, []);
+  const deviceUsers = readJsonFile<TemporalBinding[]>(DEVICE_USERS_FILE, []);
   let newlyAdded = 0;
   let duplicatesSkipped = 0;
   let unidentifiedCount = 0;
@@ -2901,18 +3015,19 @@ async function integrateRealPunchesIntoSystem(
     if (!rawPin) continue;
 
     const rawTime = String(p.timestamp || '').trim();
-    if (!rawTime || rawTime.startsWith('0000') || rawTime.startsWith('1970')) continue;
+    const normTs = normalizeTimestamp(rawTime);
+    if (!rawTime || !normTs || rawTime.startsWith('0000') || rawTime.startsWith('1970')) continue;
 
     const deviceSn = String(deviceInfo?.serial || p.device_sn || '').trim().toUpperCase() || 'AEH2223460040';
-    const key = `${deviceSn}_${rawPin}_${rawTime}`;
+    const key = `${deviceSn}_${rawPin}_${normTs}`;
     if (existingKeys.has(key)) {
       duplicatesSkipped++;
       continue;
     }
     existingKeys.add(key);
 
-    // Vinculación estricta por (device_sn, pin) primero y luego coincidencia biométrica inequívoca
-    const resolved = resolveEmployeeForDevicePin(employees, deviceUsers, deviceSn, rawPin);
+    // Vinculación temporal vigente en la fecha exacta de la marcación
+    const resolved = resolveBindingAtTimestamp(deviceUsers, employees, deviceSn, rawPin, normTs);
     const emp = resolved.employee;
     const isIdentified = !!emp;
     const workerName = emp
@@ -2921,11 +3036,14 @@ async function integrateRealPunchesIntoSystem(
 
     if (!isIdentified) unidentifiedCount++;
 
-    const [fechaPart, horaPart] = rawTime.split(' ');
-    const punchId = `zk_${deviceSn}_${rawPin}_${rawTime.replace(/[- :]/g, '')}`;
+    const limaStr = new Date(normTs).toLocaleString('sv-SE', { timeZone: 'America/Lima' }).replace(',', '');
+    const [fechaPart, horaPart] = limaStr.split(' ');
+    const punchId = `zk_${deviceSn}_${rawPin}_${normTs.replace(/[^0-9]/g, '').slice(0, 14)}`;
+    nextSeqId += 1;
 
     const cleanRecord = {
       id: punchId,
+      seq_id: nextSeqId,
       punch_id: punchId,
       original_punch_id: p.original_punch_id || p.punch_id || p.id || punchId,
       device_id: deviceInfo?.id || p.device_id || 'dev-01',
@@ -2934,7 +3052,7 @@ async function integrateRealPunchesIntoSystem(
       device_ip: deviceInfo?.ip || p.device_ip || '',
       employee_id: emp ? emp.id : null,
       employee_dni: emp ? emp.dni : rawPin,
-      employee_codigo_drac: emp ? (emp.codigo_trabajador || null) : null,
+      employee_codigo_drac: emp ? emp.codigo_trabajador || null : null,
       employee_code: rawPin,
       employee_name: workerName,
       dependencia_name: emp ? normalizeInstitutionalName(emp.dependencia_name || '') : null,
@@ -2943,14 +3061,21 @@ async function integrateRealPunchesIntoSystem(
       cargo_name: emp ? normalizeInstitutionalName(emp.position || emp.cargo || emp.cargo_name || '') : null,
       fecha: fechaPart,
       hora: horaPart,
-      timestamp: rawTime,
+      timestamp: normTs,
       verify_mode: p.verify_mode || 'FINGERPRINT',
+      verify_type: p.verify_type || p.verify_mode || 'FINGERPRINT',
       punch_type: p.punch_type || (Number(p.punch_state) === 1 ? 'CHECK_OUT' : Number(p.punch_state) === 0 ? 'CHECK_IN' : 'AUTO'),
       punch_state: Number(p.punch_state ?? 0),
       source: p.source || sourceLabel,
+      received_at: syncedAt,
       synced_at: p.synced_at || syncedAt,
       validation_status: isIdentified ? 'VALIDA' : 'PENDIENTE_IDENTIFICACION',
-      processed: isIdentified,
+      estado_validez: 'PENDIENTE',
+      motivo_descarte: isIdentified ? null : 'SIN_VINCULAR',
+      ventana_asignada: null,
+      recalculada_en: null,
+      vinculo_estado: resolved.vinculo_estado,
+      processed: false,
       raw_payload: p.raw_payload || p.raw_record || undefined,
       record_version: 1,
       created_at: syncedAt,
@@ -2960,47 +3085,42 @@ async function integrateRealPunchesIntoSystem(
     storedPunches.unshift(cleanRecord);
     enrichedPunches.push(cleanRecord);
     newlyAdded++;
-
-    // Separación estricta: solo procesar asistencia si el trabajador está identificado;
-    // los códigos sin vincular permanecen en Pendientes de Identificación sin descartarse.
-    if (isIdentified && emp) {
-      upsertAttendanceFromIdentifiedPunch(existingAttendance, emp, cleanRecord);
-    }
   }
 
   writeJsonFile(RAW_PUNCHES_FILE, storedPunches);
-  if (enrichedPunches.some((p) => p.processed)) {
-    writeJsonFile(ATTENDANCE_FILE, existingAttendance);
+
+  const dbRes = await persistRawPunchesToPostgres(enrichedPunches);
+
+  const identified = enrichedPunches.filter((p) => Boolean(p.employee_id));
+  if (identified.length > 0) {
+    await recalculateAttendanceForPunches(identified, {
+      getEmployees: () => readJsonFile<any[]>(EMPLOYEES_FILE, []),
+      getAttendance: () => readJsonFile<any[]>(ATTENDANCE_FILE, []),
+      saveAttendance: (list) => writeJsonFile(ATTENDANCE_FILE, list),
+      getAllPunches: () => readJsonFile<any[]>(RAW_PUNCHES_FILE, []),
+      savePunches: (list) => writeJsonFile(RAW_PUNCHES_FILE, list),
+      getReglas: () => readJsonFile<ReglasAsistenciaConfig | null>(REGLAS_ASISTENCIA_FILE, null),
+      getScheduleForEmployee: getScheduleForEmployeeFromLocal,
+      appendAudit: appendAuthAudit,
+    }).catch(() => {});
   }
 
-  for (const punchRec of enrichedPunches) {
-    enqueueOutboxEvent(STORAGE_DIRS, {
-      entity_type: 'marcaciones_raw',
-      entity_id: punchRec.id,
-      operation: 'UPSERT',
-      payload: punchRec,
-      record_version: Number(punchRec.record_version) || 1,
-    });
-    if (punchRec.processed && punchRec.employee_id) {
-      const attRec = existingAttendance.find(
-        (a) => a.employee_id === punchRec.employee_id && a.fecha === punchRec.fecha
-      );
-      if (attRec) {
-        enqueueOutboxEvent(STORAGE_DIRS, {
-          entity_type: 'asistencias',
-          entity_id: attRec.id,
-          operation: 'UPSERT',
-          payload: attRec,
-          record_version: Number(attRec.record_version) || 1,
-        });
-      }
+  if (!isPostgresConfigured()) {
+    for (const punchRec of enrichedPunches) {
+      dracRealtimeBus.emit('drac_change', {
+        tipo: 'MARCACION_NUEVA',
+        table: 'marcaciones_raw',
+        operation: 'INSERT',
+        id: punchRec.id,
+        seq_id: punchRec.seq_id,
+        device_sn: punchRec.device_sn,
+        employee_code: punchRec.employee_code,
+        estado_validez: punchRec.estado_validez,
+        vinculo_estado: punchRec.vinculo_estado,
+        timestamp: punchRec.timestamp,
+      });
     }
   }
-  if (enrichedPunches.length > 0) {
-    triggerImmediateOutboxFlush();
-  }
-
-  const dbRes = await persistRawPunchesToSupabase(enrichedPunches);
 
   return {
     newlyAdded,
@@ -4988,14 +5108,19 @@ app.post('/api/zkteco/biotime/test', async (req, res) => {
   });
 });
 
-// POST /api/zkteco/punches/:id/assign-employee - Vincular manualmente marcación pendiente con trabajador
+// POST /api/zkteco/punches/:id/assign-employee - Vincular manualmente marcación SIN_VINCULAR respetando vigencia temporal
 const handleAssignEmployeeToPunch = async (req: express.Request, res: express.Response) => {
   const punchId = req.params.id;
-  const { employee_id, employee_code, save_pin_to_employee = true, apply_to_same_code = true } = req.body || {};
+  const {
+    employee_id,
+    employee_code,
+    save_pin_to_employee = true,
+    apply_to_same_code = true,
+    effective_from,
+  } = req.body || {};
 
-  const userRole = String(req.headers['x-user-role'] || req.body?.user_role || '').trim();
-  const ALLOWED_ROLES = ['ADMIN_GENERAL', 'HR_ADMIN', 'JEFE_RRHH', 'CONTROL_ASISTENCIA', 'SUPERVISOR', 'DIRECTOR_GENERAL'];
-  if (userRole && !ALLOWED_ROLES.includes(userRole)) {
+  const authClaims = getAuthClaims(req);
+  if (!hasAnyCanonicalRole(authClaims ? [...authClaims.roles, authClaims.primary_role] : ['TRABAJADOR'], MANAGEMENT_ROLES)) {
     return res.status(403).json({
       success: false,
       message: 'Acceso denegado: Solo usuarios autorizados pueden vincular códigos biométricos pendientes.',
@@ -5004,7 +5129,6 @@ const handleAssignEmployeeToPunch = async (req: express.Request, res: express.Re
 
   const employees = readJsonFile<any[]>(EMPLOYEES_FILE, []);
   const rawPunches = readJsonFile<any[]>(RAW_PUNCHES_FILE, []);
-  const existingAttendance = readJsonFile<any[]>(ATTENDANCE_FILE, []);
   const closedPeriods = readJsonFile<ClosedPeriodEntry[]>(CLOSED_PERIODS_FILE, []);
 
   const emp = employees.find((e) => e.id === employee_id || e.dni === employee_id);
@@ -5021,19 +5145,26 @@ const handleAssignEmployeeToPunch = async (req: express.Request, res: express.Re
     return res.status(404).json({ success: false, message: 'Marcación o código biométrico no especificado.' });
   }
 
-  const targetSn = targetPunch?.device_sn || '';
+  const targetSn = String(targetPunch?.device_sn || '').trim().toUpperCase();
+  const effectiveFromIso = effective_from || targetPunch?.timestamp || new Date().toISOString();
+  const effectiveMs = Date.parse(effectiveFromIso);
   const updatedPunches: any[] = [];
   const empFullName = normalizePersonName(`${emp.first_name} ${emp.last_name}`);
-  let closedPeriodPreservedCount = 0;
+  const operatorName = authClaims?.username || String(req.headers['x-user-name'] || req.body?.user_name || 'Operador Autorizado');
+  const nowIso = new Date().toISOString();
 
   for (let i = 0; i < rawPunches.length; i++) {
     const p = rawPunches[i];
     const pCode = String(p.employee_code || p.employee_dni || '').trim();
+    const pSn = String(p.device_sn || '').trim().toUpperCase();
+    const isUnlinked = p.vinculo_estado === 'SIN_VINCULAR' || !p.employee_id;
+    const punchMs = Date.parse(p.timestamp);
+    const inEffectiveWindow = !Number.isFinite(effectiveMs) || (Number.isFinite(punchMs) && punchMs >= effectiveMs);
     const matchTarget =
-      (targetPunch && (p.id === targetPunch.id || p.punch_id === targetPunch.punch_id)) ||
-      (apply_to_same_code && pCode === codeToLink && (!targetSn || p.device_sn === targetSn) && !p.employee_id);
+      (targetPunch && (p.id === targetPunch.id || p.punch_id === targetPunch.punch_id) && isUnlinked) ||
+      (apply_to_same_code && isUnlinked && pCode === codeToLink && (!targetSn || pSn === targetSn) && inEffectiveWindow);
 
-    if (matchTarget) {
+    if (matchTarget && !isPeriodClosed(p.fecha, closedPeriods)) {
       rawPunches[i] = {
         ...p,
         employee_id: emp.id,
@@ -5045,27 +5176,16 @@ const handleAssignEmployeeToPunch = async (req: express.Request, res: express.Re
         direccion_organo_name: normalizeInstitutionalName(emp.direccion_organo_name || ''),
         area_name: normalizeInstitutionalName(emp.area_name || ''),
         cargo_name: normalizeInstitutionalName(emp.position || emp.cargo || emp.cargo_name || ''),
+        vinculo_estado: 'VINCULADO',
         validation_status: 'VALIDA',
-        processed: true,
-        linked_at: new Date().toISOString(),
-        linked_by: String(req.headers['x-user-name'] || req.body?.user_name || 'Operador Autorizado'),
+        estado_validez: 'PENDIENTE',
+        motivo_descarte: null,
+        linked_at: nowIso,
+        linked_by: operatorName,
         record_version: (Number(p.record_version) || 1) + 1,
-        updated_at: new Date().toISOString(),
+        updated_at: nowIso,
       };
       updatedPunches.push(rawPunches[i]);
-      enqueueOutboxEvent(STORAGE_DIRS, {
-        entity_type: 'marcaciones_raw',
-        entity_id: rawPunches[i].id,
-        operation: 'UPSERT',
-        payload: rawPunches[i],
-        record_version: rawPunches[i].record_version,
-        origin: process.env.DRAC_DATA_DIR ? 'DESKTOP' : 'WEB',
-      });
-      if (!isPeriodClosed(p.fecha, closedPeriods)) {
-        upsertAttendanceFromIdentifiedPunch(existingAttendance, emp, rawPunches[i]);
-      } else {
-        closedPeriodPreservedCount++;
-      }
     }
   }
 
@@ -5077,112 +5197,65 @@ const handleAssignEmployeeToPunch = async (req: express.Request, res: express.Re
         zkteco_pin: codeToLink,
         biometric_user_id: codeToLink,
         record_version: (Number(employees[empIdx].record_version) || 1) + 1,
-        updated_at: new Date().toISOString(),
+        updated_at: nowIso,
       };
       writeJsonFile(EMPLOYEES_FILE, employees);
-      enqueueOutboxEvent(STORAGE_DIRS, {
-        entity_type: 'trabajadores',
-        entity_id: employees[empIdx].id,
-        operation: 'UPSERT',
-        payload: employees[empIdx],
-        record_version: employees[empIdx].record_version,
-        origin: process.env.DRAC_DATA_DIR ? 'DESKTOP' : 'WEB',
-      });
     }
   }
 
   writeJsonFile(RAW_PUNCHES_FILE, rawPunches);
-  writeJsonFile(ATTENDANCE_FILE, existingAttendance);
-  const dbRes = await persistRawPunchesToSupabase(updatedPunches);
+  const dbRes = await persistRawPunchesToPostgres(updatedPunches);
 
-  // Sincronizar también la vinculación (device_sn, pin) en Usuarios Registrados en Relojes
+  if (updatedPunches.length > 0) {
+    await recalculateAttendanceForPunches(updatedPunches, {
+      getEmployees: () => readJsonFile<any[]>(EMPLOYEES_FILE, []),
+      getAttendance: () => readJsonFile<any[]>(ATTENDANCE_FILE, []),
+      saveAttendance: (list) => writeJsonFile(ATTENDANCE_FILE, list),
+      getAllPunches: () => readJsonFile<any[]>(RAW_PUNCHES_FILE, []),
+      savePunches: (list) => writeJsonFile(RAW_PUNCHES_FILE, list),
+      getReglas: () => readJsonFile<ReglasAsistenciaConfig | null>(REGLAS_ASISTENCIA_FILE, null),
+      getScheduleForEmployee: getScheduleForEmployeeFromLocal,
+      appendAudit: appendAuthAudit,
+    }).catch(() => {});
+  }
+
+  // Sincronizar también la vinculación temporal (device_sn, pin, vigente_desde) en Usuarios Registrados en Relojes
   if (codeToLink) {
     try {
       const devices = readJsonFile<any[]>(DEVICES_FILE, []);
       const dev = devices.find((d) => d.serial_number === targetSn || d.id === targetPunch?.device_id) || devices[0];
       const snResolved = String(targetSn || dev?.serial_number || 'AEH2223460040').trim().toUpperCase();
-      const duId = buildDeviceUserId(snResolved, codeToLink);
-      const deviceUsers = readJsonFile<BiometricDeviceUser[]>(DEVICE_USERS_FILE, []);
+      const deviceUsers = readJsonFile<TemporalBinding[]>(DEVICE_USERS_FILE, []);
       const history = readJsonFile<DeviceUserChangeLog[]>(DEVICE_USER_HISTORY_FILE, []);
-      const nowIso = new Date().toISOString();
-      const operatorName = String(req.headers['x-user-name'] || req.body?.user_name || 'Operador Autorizado');
-      const operatorRole = String(req.headers['x-user-role'] || req.body?.user_role || 'ADMIN_GENERAL');
-      const idx = deviceUsers.findIndex((u) => u.id === duId || (u.device_sn === snResolved && u.pin === codeToLink));
-      const baseFields = {
-        link_status: 'VINCULADO' as const,
-        employee_id: emp.id,
-        employee_codigo_drac: emp.codigo_trabajador || null,
-        employee_dni: emp.dni,
-        employee_full_name: empFullName,
-        employee_dependencia_name: emp.dependencia_name || null,
-        employee_area_name: emp.area_name || null,
-        employee_cargo_name: emp.cargo_name || null,
-        linked_by: operatorName,
-        linked_at: nowIso,
-        unlinked_at: null,
-        updated_at: nowIso,
-      };
-      if (idx >= 0) {
-        const prev = deviceUsers[idx];
-        deviceUsers[idx] = { ...prev, ...baseFields };
+      const operatorRole = authClaims?.primary_role || 'SUPER_ADMIN';
+      const reassignRes = reassignPinWithHistory({
+        bindings: deviceUsers,
+        deviceSn: snResolved,
+        pin: codeToLink,
+        newEmployee: emp,
+        effectiveFromIso,
+        operatorName,
+        observations: `Vinculado desde bandeja SIN_VINCULAR (${updatedPunches.length} marcaciones dentro de vigencia actualizadas).`,
+      });
+      if (reassignRes.ok) {
+        writeJsonFile(DEVICE_USERS_FILE, reassignRes.bindings);
         history.unshift({
           id: `du_log_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
-          device_user_id: prev.id,
+          device_user_id: reassignRes.createdBinding.id,
           device_sn: snResolved,
           pin: codeToLink,
-          event_type: prev.employee_id ? 'RELINKED' : 'LINKED',
-          previous_employee_id: prev.employee_id || null,
+          event_type: reassignRes.closedBinding ? 'RELINKED' : 'LINKED',
+          previous_employee_id: reassignRes.closedBinding?.employee_id || null,
           new_employee_id: emp.id,
-          observation: `Vinculado desde Control de Asistencia (${updatedPunches.length} marcaciones actualizadas).`,
+          observation: `Vinculado desde Control de Asistencia vigente desde ${effectiveFromIso} (${updatedPunches.length} marcaciones actualizadas).`,
           operator_name: operatorName,
           operator_role: operatorRole,
           created_at: nowIso,
         });
-      } else {
-        deviceUsers.push({
-          id: duId,
-          device_id: dev?.id || targetPunch?.device_id || 'dev-01',
-          device_sn: snResolved,
-          device_name: dev?.name || targetPunch?.device_name || snResolved,
-          device_ip: dev?.ip_address,
-          pin: codeToLink,
-          clock_name: null,
-          source_method: 'MANUAL',
-          source_scope: 'DIRECT_CLOCK',
-          available_fields: ['pin'],
-          present_on_device: true,
-          first_seen_at: nowIso,
-          last_queried_at: nowIso,
-          ...baseFields,
-        });
-        history.unshift({
-          id: `du_log_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
-          device_user_id: duId,
-          device_sn: snResolved,
-          pin: codeToLink,
-          event_type: 'LINKED',
-          new_employee_id: emp.id,
-          observation: `Registro creado por vinculación de marcación pendiente en ${snResolved}.`,
-          operator_name: operatorName,
-          operator_role: operatorRole,
-          created_at: nowIso,
-        });
-      }
-      writeJsonFile(DEVICE_USERS_FILE, deviceUsers);
-      writeJsonFile(DEVICE_USER_HISTORY_FILE, history.slice(0, 1500));
-      const updatedDu = deviceUsers.find((u) => u.id === duId || (u.device_sn === snResolved && u.pin === codeToLink));
-      if (updatedDu) {
-        enqueueOutboxEvent(STORAGE_DIRS, {
-          entity_type: 'usuarios_reloj',
-          entity_id: updatedDu.id,
-          operation: 'UPSERT',
-          payload: updatedDu,
-          record_version: (Number((updatedDu as any).record_version) || 1) + 1,
-        });
+        writeJsonFile(DEVICE_USER_HISTORY_FILE, history.slice(0, 1500));
       }
     } catch (_) {}
   }
-  triggerImmediateOutboxFlush();
 
   return res.json({
     success: true,
@@ -5190,9 +5263,10 @@ const handleAssignEmployeeToPunch = async (req: express.Request, res: express.Re
     linked_code: codeToLink,
     employee_name: empFullName,
     employee_dni: emp.dni,
+    effective_from: effectiveFromIso,
     db_saved: dbRes.dbSaved,
     db_error: dbRes.dbError,
-    message: `Código biométrico "${codeToLink}" vinculado correctamente a ${empFullName} (${updatedPunches.length} marcaciones actualizadas).`,
+    message: `Código biométrico "${codeToLink}" vinculado a ${empFullName} desde ${effectiveFromIso.slice(0, 10)} (${updatedPunches.length} marcaciones SIN_VINCULAR actualizadas).`,
   });
 };
 
@@ -5203,131 +5277,98 @@ app.post('/api/zkteco/link-pin', handleAssignEmployeeToPunch);
 // USUARIOS REALES REGISTRADOS EN RELOJES ZKTECO & VINCULACIÓN INSTITUCIONAL
 // =========================================================================
 
-async function persistDeviceUsersToSupabase(
+async function persistDeviceUsersToPostgres(
   users: BiometricDeviceUser[],
   history: DeviceUserChangeLog[] = [],
   syncRuns: DeviceUserSyncRun[] = []
 ): Promise<{ dbSaved: boolean; dbError: string | null }> {
-  const isPlaceholder =
-    !SUPABASE_URL ||
-    SUPABASE_URL.includes('rfqgmoremevypexrrsyf.supabase.co') ||
-    SUPABASE_URL.includes('your-project-ref.supabase.co');
-  if (isPlaceholder) {
-    return { dbSaved: false, dbError: 'Instancia Supabase no configurada (persistencia local activa).' };
+  if (!isPostgresConfigured()) {
+    return { dbSaved: isDevNoDbMode(), dbError: null };
   }
   try {
-    if (users.length > 0) {
-      const originRows = users.map((u) => ({
-        id: u.id,
-        device_id: u.device_id,
-        device_sn: u.device_sn,
-        device_name: u.device_name,
-        pin: u.pin,
-        uid: u.uid ?? null,
-        clock_name: u.clock_name ?? null,
-        clock_employee_code: u.clock_employee_code ?? null,
-        card_number: u.card_number ?? null,
-        privilege_code: u.privilege_code ?? null,
-        privilege_label: u.privilege_label ?? null,
-        clock_status: u.clock_status ?? null,
-        source_method: u.source_method,
-        source_scope: u.source_scope,
-        available_fields: u.available_fields || [],
-        raw_attributes: u.raw_attributes || {},
-        present_on_device: Boolean(u.present_on_device),
-        first_seen_at: u.first_seen_at,
-        last_queried_at: u.last_queried_at,
-        last_clock_updated_at: u.last_clock_updated_at || null,
-        missing_since_at: u.missing_since_at || null,
-      }));
-      const uRes: any = await withServerTimeout(
-        Promise.resolve(supabaseServer.from('usuarios_reloj').upsert(originRows, { onConflict: 'id' })),
-        3500,
-        'Timeout upsert usuarios_reloj'
+    for (const u of users) {
+      await pgQuery(
+        `INSERT INTO usuarios_reloj (
+           id, device_id, device_sn, device_name, pin, uid, clock_name, clock_employee_code,
+           card_number, privilege_code, privilege_label, clock_status, source_method, source_scope,
+           available_fields, raw_attributes, present_on_device, first_seen_at, last_queried_at,
+           last_clock_updated_at, missing_since_at
+         ) VALUES (
+           $1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15::jsonb,$16::jsonb,$17,$18,$19,$20,$21
+         )
+         ON CONFLICT (device_sn, pin) DO UPDATE SET
+           clock_name = EXCLUDED.clock_name, present_on_device = EXCLUDED.present_on_device,
+           last_queried_at = EXCLUDED.last_queried_at, updated_at = CURRENT_TIMESTAMP`,
+        [
+          u.id, u.device_id, u.device_sn, u.device_name, u.pin, u.uid ?? null,
+          u.clock_name ?? null, u.clock_employee_code ?? null, u.card_number ?? null,
+          u.privilege_code ?? null, u.privilege_label ?? null, u.clock_status ?? null,
+          u.source_method, u.source_scope, JSON.stringify(u.available_fields || []),
+          JSON.stringify(u.raw_attributes || {}), Boolean(u.present_on_device),
+          u.first_seen_at, u.last_queried_at, u.last_clock_updated_at || null, u.missing_since_at || null,
+        ]
       );
-      if (uRes?.error) return { dbSaved: false, dbError: uRes.error.message };
-
-      const linkRows = users.map((u) => ({
-        id: `vinc_${u.id}`,
-        device_user_id: u.id,
-        device_sn: u.device_sn,
-        pin: u.pin,
-        trabajador_id: u.employee_id || null,
-        codigo_drac: u.employee_codigo_drac || null,
-        dni: u.employee_dni || null,
-        nombre_institucional: u.employee_full_name || null,
-        dependencia_name: u.employee_dependencia_name || null,
-        area_name: u.employee_area_name || null,
-        cargo_name: u.employee_cargo_name || null,
-        estado_vinculacion: u.link_status,
-        conflicto_detalle: u.conflict_reason || null,
-        posible_trabajador_id: u.candidate_employee_id || null,
-        posible_trabajador_nombre: u.candidate_employee_name || null,
-        posible_motivo: u.candidate_reason || null,
-        observaciones: u.observations || null,
-        vinculado_por: u.linked_by || null,
-        vinculado_en: u.linked_at || null,
-        desvinculado_en: u.unlinked_at || null,
-        updated_at: u.updated_at,
-      }));
-      await withServerTimeout(
-        Promise.resolve(supabaseServer.from('vinculaciones_usuario_reloj').upsert(linkRows, { onConflict: 'id' })),
-        3500,
-        'Timeout upsert vinculaciones_usuario_reloj'
+      await pgQuery(
+        `INSERT INTO vinculaciones_usuario_reloj (
+           id, device_user_id, device_sn, pin, trabajador_id, codigo_drac, dni,
+           nombre_institucional, dependencia_name, area_name, cargo_name,
+           estado_vinculacion, conflicto_detalle, posible_trabajador_id,
+           posible_trabajador_nombre, posible_motivo, observaciones,
+           vinculado_por, vinculado_en, desvinculado_en, updated_at
+         ) VALUES (
+           $1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21
+         )
+         ON CONFLICT (device_sn, pin) DO UPDATE SET
+           trabajador_id = EXCLUDED.trabajador_id, codigo_drac = EXCLUDED.codigo_drac, dni = EXCLUDED.dni,
+           nombre_institucional = EXCLUDED.nombre_institucional, estado_vinculacion = EXCLUDED.estado_vinculacion,
+           observaciones = EXCLUDED.observaciones, vinculado_por = EXCLUDED.vinculado_por,
+           vinculado_en = EXCLUDED.vinculado_en, desvinculado_en = EXCLUDED.desvinculado_en,
+           updated_at = EXCLUDED.updated_at`,
+        [
+          `vinc_${u.id}`, u.id, u.device_sn, u.pin, u.employee_id || null,
+          u.employee_codigo_drac || null, u.employee_dni || null, u.employee_full_name || null,
+          u.employee_dependencia_name || null, u.employee_area_name || null, u.employee_cargo_name || null,
+          u.link_status, u.conflict_reason || null, u.candidate_employee_id || null,
+          u.candidate_employee_name || null, u.candidate_reason || null, u.observations || null,
+          u.linked_by || null, u.linked_at || null, u.unlinked_at || null, u.updated_at,
+        ]
       );
     }
-    if (history.length > 0) {
-      const hRows = history.slice(0, 50).map((h) => ({
-        id: h.id,
-        device_user_id: h.device_user_id,
-        device_sn: h.device_sn,
-        pin: h.pin,
-        tipo_evento: h.event_type,
-        trabajador_anterior_id: h.previous_employee_id || null,
-        trabajador_nuevo_id: h.new_employee_id || null,
-        valores_anteriores: h.previous_values || null,
-        valores_nuevos: h.new_values || null,
-        observacion: h.observation || null,
-        usuario_operador: h.operator_name,
-        rol_operador: h.operator_role,
-        created_at: h.created_at,
-      }));
-      await withServerTimeout(
-        Promise.resolve(supabaseServer.from('historial_usuarios_reloj').upsert(hRows, { onConflict: 'id' })),
-        3000,
-        'Timeout upsert historial_usuarios_reloj'
+    for (const h of history.slice(0, 50)) {
+      await pgQuery(
+        `INSERT INTO historial_usuarios_reloj (
+           id, device_user_id, device_sn, pin, tipo_evento, trabajador_anterior_id,
+           trabajador_nuevo_id, valores_anteriores, valores_nuevos, observacion,
+           usuario_operador, rol_operador, created_at
+         ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8::jsonb,$9::jsonb,$10,$11,$12,$13)
+         ON CONFLICT (id) DO NOTHING`,
+        [
+          h.id, h.device_user_id, h.device_sn, h.pin, h.event_type,
+          h.previous_employee_id || null, h.new_employee_id || null,
+          h.previous_values ? JSON.stringify(h.previous_values) : null,
+          h.new_values ? JSON.stringify(h.new_values) : null,
+          h.observation || null, h.operator_name, h.operator_role, h.created_at,
+        ]
       );
     }
-    if (syncRuns.length > 0) {
-      const sRows = syncRuns.slice(0, 20).map((s) => ({
-        id: s.id,
-        device_id: s.device_id,
-        device_sn: s.device_sn,
-        device_name: s.device_name,
-        metodo: s.method,
-        alcance: s.source_scope,
-        exito: s.success,
-        mensaje: s.message,
-        total_recuperados: s.total_fetched,
-        nuevos: s.new_users,
-        actualizados: s.updated_users,
-        sin_cambios: s.unchanged_users,
-        no_encontrados_en_reloj: s.missing_users,
-        reaparecidos: s.reappeared_users,
-        pendientes_vinculacion: s.pending_count,
-        vinculados: s.linked_count,
-        ejecutado_por: s.executed_by,
-        created_at: s.created_at,
-      }));
-      await withServerTimeout(
-        Promise.resolve(supabaseServer.from('consultas_usuarios_reloj').upsert(sRows, { onConflict: 'id' })),
-        3000,
-        'Timeout upsert consultas_usuarios_reloj'
+    for (const s of syncRuns.slice(0, 20)) {
+      await pgQuery(
+        `INSERT INTO consultas_usuarios_reloj (
+           id, device_id, device_sn, device_name, metodo, alcance, exito, mensaje,
+           total_recuperados, nuevos, actualizados, sin_cambios, no_encontrados_en_reloj,
+           reaparecidos, pendientes_vinculacion, vinculados, ejecutado_por, created_at
+         ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18)
+         ON CONFLICT (id) DO NOTHING`,
+        [
+          s.id, s.device_id, s.device_sn, s.device_name, s.method, s.source_scope, s.success,
+          s.message, s.total_fetched, s.new_users, s.updated_users, s.unchanged_users,
+          s.missing_users, s.reappeared_users, s.pending_count, s.linked_count, s.executed_by, s.created_at,
+        ]
       );
     }
     return { dbSaved: true, dbError: null };
   } catch (err: any) {
-    return { dbSaved: false, dbError: err?.message || 'Error sincronizando usuarios de reloj con Supabase' };
+    return { dbSaved: false, dbError: err?.message || 'Error sincronizando usuarios de reloj con PostgreSQL' };
   }
 }
 
@@ -5703,22 +5744,10 @@ app.post('/api/zkteco/device-users/sync-store', async (req, res) => {
   const { users, history, syncLogs } = req.body || {};
   if (Array.isArray(users)) {
     writeJsonFile(DEVICE_USERS_FILE, users);
-    for (const u of users) {
-      if (u?.id) {
-        enqueueOutboxEvent(STORAGE_DIRS, {
-          entity_type: 'usuarios_reloj',
-          entity_id: u.id,
-          operation: 'UPSERT',
-          payload: u,
-          record_version: Number(u.record_version) || 1,
-        });
-      }
-    }
-    triggerImmediateOutboxFlush();
   }
   if (Array.isArray(history)) writeJsonFile(DEVICE_USER_HISTORY_FILE, history.slice(0, 1500));
   if (Array.isArray(syncLogs)) writeJsonFile(DEVICE_USER_SYNC_LOGS_FILE, syncLogs.slice(0, 300));
-  const dbRes = await persistDeviceUsersToSupabase(
+  const dbRes = await persistDeviceUsersToPostgres(
     Array.isArray(users) ? users : [],
     Array.isArray(history) ? history : [],
     Array.isArray(syncLogs) ? syncLogs : []
@@ -5734,8 +5763,9 @@ app.post('/api/zkteco/device-users/query', async (req, res) => {
     biotime = {},
   } = req.body || {};
 
-  const operatorName = String(req.headers['x-user-name'] || req.body?.user_name || 'Administrador DRAC');
-  const operatorRole = String(req.headers['x-user-role'] || req.body?.user_role || 'ADMIN_GENERAL');
+  const authClaims = getAuthClaims(req);
+  const operatorName = authClaims?.username || String(req.body?.user_name || 'Administrador DRAC');
+  const operatorRole = authClaims?.primary_role || 'SUPER_ADMIN';
 
   const allDevices = await getLatestDeviceConfig(deviceId);
   const targets = deviceId
@@ -5897,22 +5927,7 @@ app.post('/api/zkteco/device-users/query', async (req, res) => {
   writeJsonFile(DEVICE_USER_HISTORY_FILE, currentHistory);
   writeJsonFile(DEVICE_USER_SYNC_LOGS_FILE, currentSyncLogs);
 
-  if (anySuccess) {
-    for (const u of currentUsers) {
-      if (u?.id) {
-        enqueueOutboxEvent(STORAGE_DIRS, {
-          entity_type: 'usuarios_reloj',
-          entity_id: u.id,
-          operation: 'UPSERT',
-          payload: u,
-          record_version: Number((u as any).record_version) || 1,
-        });
-      }
-    }
-    triggerImmediateOutboxFlush();
-  }
-
-  const dbRes = await persistDeviceUsersToSupabase(currentUsers, currentHistory.slice(0, 40), perDeviceResults);
+  const dbRes = await persistDeviceUsersToPostgres(currentUsers, currentHistory.slice(0, 40), perDeviceResults);
 
   return res.status(anySuccess ? 200 : 200).json({
     success: anySuccess,
@@ -5929,7 +5944,7 @@ app.post('/api/zkteco/device-users/query', async (req, res) => {
   });
 });
 
-// POST /api/zkteco/device-users/link - Vincular, reasignar, desvincular o editar observaciones preservando datos originales
+// POST /api/zkteco/device-users/link - Vincular, reasignar con vigencia temporal (sin reescribir historial), desvincular o editar observaciones
 app.post('/api/zkteco/device-users/link', async (req, res) => {
   const {
     device_user_id,
@@ -5939,26 +5954,25 @@ app.post('/api/zkteco/device-users/link', async (req, res) => {
     save_pin_to_employee = true,
     apply_to_historical_punches = true,
     confirm_pin_change = false,
+    effective_from,
   } = req.body || {};
 
-  const userRole = String(req.headers['x-user-role'] || req.body?.user_role || '').trim();
-  const ALLOWED_ROLES = ['ADMIN_GENERAL', 'HR_ADMIN', 'JEFE_RRHH', 'CONTROL_ASISTENCIA', 'SUPERVISOR', 'DIRECTOR_GENERAL'];
-  if (userRole && !ALLOWED_ROLES.includes(userRole)) {
+  const authClaims = getAuthClaims(req);
+  if (!hasAnyCanonicalRole(authClaims ? [...authClaims.roles, authClaims.primary_role] : ['TRABAJADOR'], MANAGEMENT_ROLES)) {
     return res.status(403).json({
       success: false,
       message: 'Acceso denegado: No tiene permisos para modificar vinculaciones biométricas.',
     });
   }
 
-  const operatorName = String(req.headers['x-user-name'] || req.body?.user_name || 'Administrador DRAC');
-  const operatorRole = userRole || 'ADMIN_GENERAL';
+  const operatorName = authClaims?.username || String(req.body?.user_name || 'Administrador DRAC');
+  const operatorRole = authClaims?.primary_role || 'SUPER_ADMIN';
   const nowIso = new Date().toISOString();
 
-  const deviceUsers = readJsonFile<BiometricDeviceUser[]>(DEVICE_USERS_FILE, []);
+  let deviceUsers = readJsonFile<TemporalBinding[]>(DEVICE_USERS_FILE, []);
   const history = readJsonFile<DeviceUserChangeLog[]>(DEVICE_USER_HISTORY_FILE, []);
   const employees = readJsonFile<any[]>(EMPLOYEES_FILE, []);
   const rawPunches = readJsonFile<any[]>(RAW_PUNCHES_FILE, []);
-  const attendance = readJsonFile<any[]>(ATTENDANCE_FILE, []);
 
   const idx = deviceUsers.findIndex((u) => u.id === device_user_id);
   if (idx === -1) {
@@ -5968,11 +5982,22 @@ app.post('/api/zkteco/device-users/link', async (req, res) => {
   const target = deviceUsers[idx];
   const logsToAdd: DeviceUserChangeLog[] = [];
   let updatedPunchesCount = 0;
-  const touchedPunches: any[] = [];
+  let returnedRecord: TemporalBinding = target;
 
   if (action === 'UNLINK') {
     const prevEmpId = target.employee_id || null;
     const prevEmpName = target.employee_full_name || null;
+    const closeTs = effective_from || nowIso;
+    const closedCopy: TemporalBinding = {
+      ...target,
+      id: `${target.device_sn}__${target.pin}__hist_${Date.now()}`,
+      vigente_desde: target.vigente_desde || target.linked_at || '1970-01-01T00:00:00Z',
+      vigente_hasta: closeTs,
+      unlinked_at: closeTs,
+      updated_at: nowIso,
+    };
+    deviceUsers.push(closedCopy);
+
     deviceUsers[idx] = {
       ...target,
       employee_id: null,
@@ -5984,12 +6009,15 @@ app.post('/api/zkteco/device-users/link', async (req, res) => {
       employee_cargo_name: null,
       link_type: null,
       observations: observations !== undefined ? String(observations).trim() || null : target.observations || null,
-      unlinked_at: nowIso,
+      vigente_desde: closeTs,
+      vigente_hasta: closeTs,
+      unlinked_at: closeTs,
       updated_at: nowIso,
     };
     const ev = classifyDeviceUserBinding(deviceUsers[idx], employees, deviceUsers);
     deviceUsers[idx].link_status = ev.link_status;
     deviceUsers[idx].conflict_reason = ev.conflictReason;
+    returnedRecord = deviceUsers[idx];
 
     logsToAdd.push({
       id: `du_log_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
@@ -5999,9 +6027,9 @@ app.post('/api/zkteco/device-users/link', async (req, res) => {
       event_type: 'UNLINKED',
       previous_employee_id: prevEmpId,
       new_employee_id: null,
-      previous_values: { employee_id: prevEmpId, employee_full_name: prevEmpName },
+      previous_values: { employee_id: prevEmpId, employee_full_name: prevEmpName, vigente_hasta: closeTs },
       new_values: { employee_id: null },
-      observation: observations ? String(observations).trim() : `Desvinculación manual de ${prevEmpName || prevEmpId || 'trabajador'}.`,
+      observation: observations ? String(observations).trim() : `Desvinculación temporal de ${prevEmpName || prevEmpId || 'trabajador'} cerrada en ${closeTs} conservando historial.`,
       operator_name: operatorName,
       operator_role: operatorRole,
       created_at: nowIso,
@@ -6014,6 +6042,7 @@ app.post('/api/zkteco/device-users/link', async (req, res) => {
       observations: nextObs,
       updated_at: nowIso,
     };
+    returnedRecord = deviceUsers[idx];
     logsToAdd.push({
       id: `du_log_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
       device_user_id: target.id,
@@ -6028,27 +6057,26 @@ app.post('/api/zkteco/device-users/link', async (req, res) => {
       created_at: nowIso,
     });
   } else {
-    // LINK, RELINK or REGISTER_LINK
+    // LINK, RELINK or REGISTER_LINK con vigencia temporal [vigente_desde, vigente_hasta)
     const emp = employees.find((e) => e.id === employee_id || e.dni === employee_id);
     if (!emp) {
       return res.status(404).json({ success: false, message: 'Trabajador institucional seleccionado no existe.' });
     }
 
-    // Validación 1: El usuario del reloj ya está vinculado a otro trabajador y no se solicitó RELINK explícito
-    if (action === 'LINK' && target.employee_id && target.employee_id !== emp.id) {
+    if (action === 'LINK' && target.employee_id && target.employee_id !== emp.id && !target.vigente_hasta) {
       return res.status(409).json({
         success: false,
         code: 'ALREADY_LINKED',
         existing_employee_id: target.employee_id,
-        message: `El PIN ${target.pin} (${target.device_sn}) ya se encuentra vinculado a ${target.employee_full_name || target.employee_id}. Use reasignación explícita.`,
+        message: `El PIN ${target.pin} (${target.device_sn}) ya se encuentra vinculado a ${target.employee_full_name || target.employee_id}. Use reasignación con fecha de vigencia.`,
       });
     }
 
-    // Validación 2: Verificar si el trabajador seleccionado ya tiene asignado otro PIN biométrico distinto
     const workerExistingPin = String(emp.zkteco_pin || '').trim();
     const otherSameDeviceBinding = deviceUsers.find(
       (other) =>
         other.id !== target.id &&
+        !other.vigente_hasta &&
         other.device_sn === target.device_sn &&
         other.employee_id === emp.id &&
         other.pin !== target.pin
@@ -6071,53 +6099,57 @@ app.post('/api/zkteco/device-users/link', async (req, res) => {
       });
     }
 
-    const prevEmpId = target.employee_id || null;
-    const empFullName = normalizePersonName(`${emp.first_name} ${emp.last_name}`);
+    const effectiveFromIso = effective_from ? normalizeTimestamp(effective_from) || nowIso : nowIso;
+    const reassignRes = reassignPinWithHistory({
+      bindings: deviceUsers,
+      deviceSn: target.device_sn,
+      pin: target.pin,
+      newEmployee: emp,
+      effectiveFromIso,
+      operatorName,
+      observations: observations !== undefined ? String(observations).trim() || null : target.observations || null,
+    });
+
+    if (reassignRes.ok === false && 'status' in reassignRes) {
+      return res.status(reassignRes.status).json({
+        success: false,
+        code: 'BINDING_RANGE_CONFLICT',
+        message: reassignRes.message,
+      });
+    }
+
+    deviceUsers = reassignRes.bindings;
     const isRegisterLink = action === 'REGISTER_LINK';
     const nextLinkType: 'VINCULADO' | 'REGISTRADO' = isRegisterLink ? 'REGISTRADO' : 'VINCULADO';
+    const activeIdx = deviceUsers.findIndex((u) => u.id === reassignRes.createdBinding.id);
+    if (activeIdx >= 0) {
+      deviceUsers[activeIdx].link_type = nextLinkType;
+      const ev = classifyDeviceUserBinding(deviceUsers[activeIdx], employees, deviceUsers);
+      deviceUsers[activeIdx].link_status = ev.link_status;
+      deviceUsers[activeIdx].conflict_reason = ev.conflictReason;
+      returnedRecord = deviceUsers[activeIdx];
+    }
 
-    // Nota: NUNCA modificamos clock_name ni employee.first_name / last_name
-    deviceUsers[idx] = {
-      ...target,
-      employee_id: emp.id,
-      employee_codigo_drac: emp.codigo_trabajador || null,
-      employee_dni: emp.dni,
-      employee_full_name: empFullName,
-      employee_dependencia_name: emp.dependencia_name || null,
-      employee_area_name: emp.area_name || null,
-      employee_cargo_name: emp.cargo || emp.position || emp.cargo_name || null,
-      link_type: nextLinkType,
-      candidate_employee_id: null,
-      candidate_employee_name: null,
-      candidate_employee_dni: null,
-      candidate_employee_code: null,
-      candidate_reason: null,
-      observations: observations !== undefined ? String(observations).trim() || null : target.observations || null,
-      linked_by: operatorName,
-      linked_at: nowIso,
-      unlinked_at: null,
-      updated_at: nowIso,
-    };
-
-    const ev = classifyDeviceUserBinding(deviceUsers[idx], employees, deviceUsers);
-    deviceUsers[idx].link_status = ev.link_status;
-    deviceUsers[idx].conflict_reason = ev.conflictReason;
+    const empFullName = normalizePersonName(`${emp.first_name} ${emp.last_name}`);
+    const prevEmpId = reassignRes.closedBinding?.employee_id || null;
 
     logsToAdd.push({
       id: `du_log_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
-      device_user_id: target.id,
+      device_user_id: returnedRecord.id,
       device_sn: target.device_sn,
       pin: target.pin,
       event_type: isRegisterLink ? 'CREATED_AND_LINKED' : (prevEmpId && prevEmpId !== emp.id ? 'RELINKED' : 'LINKED'),
       previous_employee_id: prevEmpId,
       new_employee_id: emp.id,
-      previous_values: prevEmpId ? { employee_id: prevEmpId, employee_full_name: target.employee_full_name } : null,
-      new_values: { employee_id: emp.id, employee_dni: emp.dni, employee_full_name: empFullName, link_type: nextLinkType },
+      previous_values: reassignRes.closedBinding
+        ? { employee_id: prevEmpId, employee_full_name: reassignRes.closedBinding.employee_full_name, vigente_hasta: effectiveFromIso }
+        : null,
+      new_values: { employee_id: emp.id, employee_dni: emp.dni, employee_full_name: empFullName, vigente_desde: effectiveFromIso, link_type: nextLinkType },
       observation: observations
         ? String(observations).trim()
         : isRegisterLink
-        ? `Nuevo trabajador ${empFullName} (DNI ${emp.dni}) registrado desde reloj ${target.device_sn} y vinculado al PIN ${target.pin}.`
-        : `PIN ${target.pin} en ${target.device_sn} vinculado a ${empFullName}.`,
+        ? `Nuevo trabajador ${empFullName} (DNI ${emp.dni}) registrado y vinculado al PIN ${target.pin} desde ${effectiveFromIso.slice(0, 10)}.`
+        : `PIN ${target.pin} en ${target.device_sn} vinculado a ${empFullName} con vigencia desde ${effectiveFromIso.slice(0, 10)}.`,
       operator_name: operatorName,
       operator_role: operatorRole,
       created_at: nowIso,
@@ -6141,14 +6173,14 @@ app.post('/api/zkteco/device-users/link', async (req, res) => {
         if (pinChanged) {
           logsToAdd.push({
             id: `du_log_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`,
-            device_user_id: target.id,
+            device_user_id: returnedRecord.id,
             device_sn: target.device_sn,
             pin: target.pin,
             event_type: 'PIN_ASSIGNED_TO_WORKER',
             new_employee_id: emp.id,
             previous_values: { zkteco_pin: oldPin },
             new_values: { zkteco_pin: target.pin },
-            observation: `PIN biométrico "${target.pin}" guardado en la ficha institucional de ${empFullName}.`,
+            observation: `PIN biométrico "${target.pin}" guardado en ficha de ${empFullName}.`,
             operator_name: operatorName,
             operator_role: operatorRole,
             created_at: nowIso,
@@ -6157,156 +6189,103 @@ app.post('/api/zkteco/device-users/link', async (req, res) => {
       }
     }
 
-    // Aplicación retroactiva automática sobre marcaciones históricas del MISMO (device_sn, pin)
-    // Conserva intactos timestamp, device_sn, punch_type, verify_mode y raw_payload originales.
-    // Respeta períodos cerrados oficiales (closed-periods.json).
+    // Al vincular, SOLO asociar marcaciones en estado SIN_VINCULAR cuyo timestamp caiga dentro de [vigente_desde, vigente_hasta)
     if (apply_to_historical_punches) {
       const closedPeriods = readJsonFile<ClosedPeriodEntry[]>(CLOSED_PERIODS_FILE, []);
-      let closedPreserved = 0;
-      for (let i = 0; i < rawPunches.length; i++) {
-        const p = rawPunches[i];
-        const pSn = String(p.device_sn || '').trim().toUpperCase();
-        const pCode = String(p.employee_code || p.employee_dni || p.pin || '').trim();
-        if (pSn === target.device_sn && pCode === target.pin) {
-          if (p.employee_id !== emp.id || p.validation_status === 'PENDIENTE_IDENTIFICACION') {
-            rawPunches[i] = {
-              ...p,
-              employee_id: emp.id,
-              employee_dni: emp.dni,
-              employee_codigo_drac: emp.codigo_trabajador || null,
-              employee_code: pCode,
-              employee_name: empFullName,
-              dependencia_name: normalizeInstitutionalName(emp.dependencia_name || ''),
-              direccion_organo_name: normalizeInstitutionalName(emp.direccion_organo_name || ''),
-              area_name: normalizeInstitutionalName(emp.area_name || ''),
-              cargo_name: normalizeInstitutionalName(emp.position || emp.cargo || emp.cargo_name || ''),
-              clock_name_origin: p.clock_name_origin || target.clock_name || null,
-              validation_status: 'VALIDA',
-              processed: true,
-              linked_at: nowIso,
-              linked_by: operatorName,
-              record_version: (Number(p.record_version) || 1) + 1,
-              updated_at: nowIso,
-            };
-            updatedPunchesCount++;
-            touchedPunches.push(rawPunches[i]);
-            enqueueOutboxEvent(STORAGE_DIRS, {
-              entity_type: 'marcaciones_raw',
-              entity_id: rawPunches[i].id,
-              operation: 'UPSERT',
-              payload: rawPunches[i],
-              record_version: rawPunches[i].record_version,
-              origin: process.env.DRAC_DATA_DIR ? 'DESKTOP' : 'WEB',
-            });
-            if (!isPeriodClosed(p.fecha, closedPeriods)) {
-              upsertAttendanceFromIdentifiedPunch(attendance, emp, rawPunches[i]);
-            } else {
-              closedPreserved++;
-            }
-          }
-        }
-      }
-      if (updatedPunchesCount > 0) {
-        writeJsonFile(RAW_PUNCHES_FILE, rawPunches);
-        writeJsonFile(ATTENDANCE_FILE, attendance);
-        await persistRawPunchesToSupabase(touchedPunches);
+      const openPeriodAssign = assignUnlinkedPunchesInRange({
+        punches: rawPunches,
+        deviceSn: target.device_sn,
+        pin: target.pin,
+        employee: emp,
+        vigenteDesdeIso: effectiveFromIso,
+        vigenteHastaIso: null,
+        operatorName,
+      });
+
+      const touchedOpenPunches = openPeriodAssign.touchedPunches.filter(
+        (p) => !isPeriodClosed(p.fecha, closedPeriods)
+      );
+      if (touchedOpenPunches.length > 0) {
+        const touchedIds = new Set(touchedOpenPunches.map((p) => p.id));
+        const finalPunches = rawPunches.map((orig) => {
+          if (!touchedIds.has(orig.id)) return orig;
+          return touchedOpenPunches.find((t) => t.id === orig.id) || orig;
+        });
+        writeJsonFile(RAW_PUNCHES_FILE, finalPunches);
+        updatedPunchesCount = touchedOpenPunches.length;
+        await persistRawPunchesToPostgres(touchedOpenPunches);
+        await recalculateAttendanceForPunches(touchedOpenPunches, {
+          getEmployees: () => readJsonFile<any[]>(EMPLOYEES_FILE, []),
+          getAttendance: () => readJsonFile<any[]>(ATTENDANCE_FILE, []),
+          saveAttendance: (list) => writeJsonFile(ATTENDANCE_FILE, list),
+          getAllPunches: () => readJsonFile<any[]>(RAW_PUNCHES_FILE, []),
+          savePunches: (list) => writeJsonFile(RAW_PUNCHES_FILE, list),
+          getReglas: () => readJsonFile<ReglasAsistenciaConfig | null>(REGLAS_ASISTENCIA_FILE, null),
+          getScheduleForEmployee: getScheduleForEmployeeFromLocal,
+          appendAudit: appendAuthAudit,
+        }).catch(() => {});
+
         logsToAdd.push({
           id: `du_log_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`,
-          device_user_id: target.id,
+          device_user_id: returnedRecord.id,
           device_sn: target.device_sn,
           pin: target.pin,
           event_type: 'RETROACTIVE_PUNCHES_APPLIED',
           new_employee_id: emp.id,
-          observation: `${updatedPunchesCount} marcación(es) histórica(s) del reloj ${target.device_sn} (PIN ${target.pin}) asociadas a ${empFullName}.${closedPreserved > 0 ? ` (${closedPreserved} en período cerrado preservadas intactas).` : ''}`,
+          observation: `${updatedPunchesCount} marcación(es) SIN_VINCULAR dentro de vigencia (>= ${effectiveFromIso.slice(0, 10)}) asociadas a ${empFullName}.`,
           operator_name: operatorName,
           operator_role: operatorRole,
           created_at: nowIso,
         });
       }
     }
-
-    // Encolar vinculación biométrica en Outbox persistente para sincronización Web <-> Desktop
-    enqueueOutboxEvent(STORAGE_DIRS, {
-      entity_type: 'vinculaciones_usuario_reloj',
-      entity_id: `vinc_${deviceUsers[idx].id}`,
-      operation: 'UPSERT',
-      payload: {
-        id: `vinc_${deviceUsers[idx].id}`,
-        device_user_id: deviceUsers[idx].id,
-        device_sn: deviceUsers[idx].device_sn,
-        pin: deviceUsers[idx].pin,
-        trabajador_id: deviceUsers[idx].employee_id,
-        codigo_drac: deviceUsers[idx].employee_codigo_drac,
-        dni: deviceUsers[idx].employee_dni,
-        nombre_institucional: deviceUsers[idx].employee_full_name,
-        dependencia_name: deviceUsers[idx].employee_dependencia_name,
-        area_name: deviceUsers[idx].employee_area_name,
-        cargo_name: deviceUsers[idx].employee_cargo_name,
-        estado_vinculacion: deviceUsers[idx].link_status,
-        vinculado_por: deviceUsers[idx].linked_by,
-        vinculado_en: deviceUsers[idx].linked_at,
-        updated_at: nowIso,
-      },
-      record_version: (Number((deviceUsers[idx] as any).record_version) || 1) + 1,
-      origin: process.env.DRAC_DATA_DIR ? 'DESKTOP' : 'WEB',
-    });
   }
 
   const nextHistory = [...logsToAdd, ...history].slice(0, 1500);
   writeJsonFile(DEVICE_USERS_FILE, deviceUsers);
   writeJsonFile(DEVICE_USER_HISTORY_FILE, nextHistory);
 
-  enqueueOutboxEvent(STORAGE_DIRS, {
-    entity_type: 'usuarios_reloj',
-    entity_id: deviceUsers[idx].id,
-    operation: 'UPSERT',
-    payload: deviceUsers[idx],
-    record_version: (Number((deviceUsers[idx] as any).record_version) || 1) + 1,
-  });
-  triggerImmediateOutboxFlush();
-
-  // Auditoría global institucional
   try {
     const audits = readJsonFile<any[]>(AUDIT_LOGS_FILE, []);
     audits.unshift({
       id: `audit-du-${Date.now()}`,
       timestamp: nowIso,
-      user_id: String(req.body?.user_id || 'admin-drac'),
+      user_id: authClaims?.trabajador_id || authClaims?.sub || 'system',
       user_name: operatorName,
       role: operatorRole,
       app_origin: 'WEB',
       module: 'USUARIOS_RELOJES',
       action: `VINCULACION_${action}`,
-      affected_record_id: target.id,
+      affected_record_id: returnedRecord.id,
       details: logsToAdd.map((l) => l.observation).join(' | '),
       result: 'SUCCESS',
     });
     writeJsonFile(AUDIT_LOGS_FILE, audits.slice(0, 1000));
   } catch (_) {}
 
-  const dbRes = await persistDeviceUsersToSupabase([deviceUsers[idx]], logsToAdd, []);
+  const dbRes = await persistDeviceUsersToPostgres([returnedRecord], logsToAdd, []);
 
   return res.json({
     success: true,
-    record: deviceUsers[idx],
+    record: returnedRecord,
     added_logs: logsToAdd,
     retroactive_punches_updated: updatedPunchesCount,
     db_saved: dbRes.dbSaved,
     db_error: dbRes.dbError,
     message:
       action === 'UNLINK'
-        ? `Usuario PIN ${target.pin} (${target.device_sn}) desvinculado conservando los registros históricos.`
+        ? `Usuario PIN ${target.pin} (${target.device_sn}) desvinculado conservando historial.`
         : action === 'UPDATE_OBSERVATION'
         ? `Observación actualizada para PIN ${target.pin}.`
-        : `PIN ${target.pin} (${target.device_sn}) vinculado a ${deviceUsers[idx].employee_full_name}. ${updatedPunchesCount > 0 ? `${updatedPunchesCount} marcaciones históricas actualizadas.` : ''}`.trim(),
+        : `PIN ${target.pin} (${target.device_sn}) vinculado a ${returnedRecord.employee_full_name}. ${updatedPunchesCount > 0 ? `${updatedPunchesCount} marcaciones SIN_VINCULAR dentro de vigencia actualizadas.` : ''}`.trim(),
   });
 });
 
 // POST /api/zkteco/device-users/:id/clock-name - Edición OPCIONAL, INDEPENDIENTE y SOLO ADMIN del nombre en el reloj físico
 app.post('/api/zkteco/device-users/:id/clock-name', async (req, res) => {
-  const userRole = String(req.headers['x-user-role'] || req.body?.user_role || '').trim();
-  const ADMIN_ONLY_ROLES = ['ADMIN_GENERAL', 'HR_ADMIN', 'CONTROL_ASISTENCIA'];
-  if (!ADMIN_ONLY_ROLES.includes(userRole)) {
+  const authClaims = getAuthClaims(req);
+  const userRole = authClaims?.primary_role || 'TRABAJADOR';
+  if (!hasAnyCanonicalRole(authClaims ? [...authClaims.roles, authClaims.primary_role] : [userRole], HR_AND_ATTENDANCE_ROLES)) {
     return res.status(403).json({
       success: false,
       message: 'Acceso denegado: Solo administradores autorizados pueden modificar el nombre directamente en el reloj físico.',
@@ -6385,21 +6364,13 @@ app.post('/api/zkteco/device-users/:id/clock-name', async (req, res) => {
     previous_values: { clock_name: prevClockName },
     new_values: { clock_name: newClockName },
     observation: `Nombre en reloj actualizado manualmente vía TCP por administrador: "${prevClockName || '(vacío)'}" → "${newClockName}".`,
-    operator_name: String(req.headers['x-user-name'] || req.body?.user_name || 'Administrador DRAC'),
+    operator_name: authClaims?.username || String(req.body?.user_name || 'Administrador DRAC'),
     operator_role: userRole,
     created_at: nowIso,
   };
   writeJsonFile(DEVICE_USERS_FILE, deviceUsers);
   writeJsonFile(DEVICE_USER_HISTORY_FILE, [logEntry, ...history].slice(0, 1500));
-  enqueueOutboxEvent(STORAGE_DIRS, {
-    entity_type: 'usuarios_reloj',
-    entity_id: deviceUsers[idx].id,
-    operation: 'UPSERT',
-    payload: deviceUsers[idx],
-    record_version: (Number((deviceUsers[idx] as any).record_version) || 1) + 1,
-  });
-  triggerImmediateOutboxFlush();
-  await persistDeviceUsersToSupabase([deviceUsers[idx]], [logEntry], []);
+  await persistDeviceUsersToPostgres([deviceUsers[idx]], [logEntry], []);
 
   return res.json({
     success: true,
@@ -6664,26 +6635,22 @@ async function runRealSevenStageDiagnosis(params: {
     info: authOk ? `Autenticación CommKey (${commKey}) aceptada.` : 'CommKey rechazada.',
   };
 
-  // Etapa 7: Verificar almacenamiento Supabase PostgreSQL
-  try {
-    const sbCheck: any = await withServerTimeout(
-      Promise.resolve(supabaseServer.from('marcaciones_raw').select('id', { count: 'exact', head: true })),
-      2000,
-      'Timeout verificando tabla marcaciones_raw en Supabase'
-    );
-    if (sbCheck?.error) {
+  // Etapa 7: Verificar almacenamiento PostgreSQL central
+  const pgHealth = await checkPostgresHealth();
+  if (isPostgresConfigured()) {
+    if (!pgHealth.connected) {
       steps[6] = {
         ...steps[6],
         status: 'FAILED',
         ok: false,
-        info: `Error consultando PostgreSQL Supabase: ${sbCheck.error.message}`,
-        error: sbCheck.error.message,
+        info: `Error consultando PostgreSQL central: ${pgHealth.error || 'Sin conexión'}`,
+        error: pgHealth.error,
       };
       return {
         success: false,
         status_code: 'DB_ERROR',
         overall_status: 'DB_ERROR',
-        message: `Lectura del equipo OK, pero falló la verificación en PostgreSQL Supabase: ${sbCheck.error.message}`,
+        message: `Lectura del equipo OK, pero falló la verificación en PostgreSQL central: ${pgHealth.error || 'Sin conexión'}`,
         latency_ms: Date.now() - startedAt,
         users_in_clock: usersCount,
         punches_count: punchesCount,
@@ -6694,25 +6661,14 @@ async function runRealSevenStageDiagnosis(params: {
       ...steps[6],
       status: 'PASSED',
       ok: true,
-      info: `Tabla marcaciones_raw operativa en PostgreSQL Supabase (${sbCheck.count ?? 0} registros totales).`,
+      info: `Tabla marcaciones_raw operativa en PostgreSQL central (${pgHealth.tables?.marcaciones_raw ?? 0} registros totales).`,
     };
-  } catch (dbErr: any) {
+  } else {
     steps[6] = {
       ...steps[6],
-      status: 'FAILED',
-      ok: false,
-      info: `Sin acceso a Supabase PostgreSQL desde este host: ${dbErr?.message || 'Timeout'}`,
-      error: dbErr?.message,
-    };
-    return {
-      success: false,
-      status_code: 'DB_ERROR',
-      overall_status: 'DB_ERROR',
-      message: `Error verificando base de datos PostgreSQL Supabase: ${dbErr?.message || 'Sin conexión'}`,
-      latency_ms: Date.now() - startedAt,
-      users_in_clock: usersCount,
-      punches_count: punchesCount,
-      steps,
+      status: 'PASSED',
+      ok: true,
+      info: DEV_NO_DB_WARNING,
     };
   }
 
@@ -7019,77 +6975,217 @@ async function processAdmsPayload(payload: any, query: any, headers: any, source
   };
 }
 
-// ADMS Handshake & Ingestion Endpoints (standard ZKTeco physical communication)
-app.get('/iclock/cdata', (req, res) => {
-  const sn = String(req.query.SN || req.query.sn || 'AEH2223460040');
-  const pushLogs = readJsonFile<any[]>(PUSH_LOGS_FILE, []);
-  pushLogs.unshift({
-    id: `plog-hs-${Date.now()}`,
-    dispositivo: 'ZKTeco G3 Sede Central',
-    serial: sn,
-    ip_origen: String(req.headers['x-forwarded-for'] || req.socket.remoteAddress || ''),
-    employeeCode: '-',
-    employee_name: 'Handshake ADMS GET /iclock/cdata',
-    employee_dni: '-',
-    punch_time: '-',
-    reception_time: new Date().toISOString(),
-    event_type: 'HEARTBEAT',
-    payload_original: JSON.stringify(req.query),
-    estado: 'VALIDA',
-    error: null,
-  });
-  writeJsonFile(PUSH_LOGS_FILE, pushLogs.slice(0, 300));
-  res.setHeader('Content-Type', 'text/plain');
-  return res.send(
-    [
-      `GET OPTION FROM: ${sn}`,
-      'Stamp=0',
-      'OpStamp=0',
-      'PhotoStamp=0',
-      'ErrorDelay=30',
-      'Delay=10',
-      'TransTimes=00:00;14:05',
-      'TransInterval=1',
-      'TransFlag=1111000000',
-      'Realtime=1',
-      'Encrypt=0',
-      '',
-    ].join('\n')
-  );
-});
+// ADMS Handshake & Ingestion Endpoints con validación estricta por SN/IP/RateLimit/Payload
+const admsRejectedDevStore = {
+  read: () => readJsonFile<AdmsRejectedEventRecord[]>(ADMS_REJECTED_FILE, []),
+  write: (list: AdmsRejectedEventRecord[]) => writeJsonFile(ADMS_REJECTED_FILE, list),
+};
 
-app.get('/iclock/cdata.php', (req, res) => {
-  const sn = String(req.query.SN || req.query.sn || 'AEH2223460040');
-  res.setHeader('Content-Type', 'text/plain');
-  return res.send(`GET OPTION FROM: ${sn}\nStamp=0\nOpStamp=0\nErrorDelay=30\nDelay=10\nTransInterval=1\nRealtime=1\nEncrypt=0\n`);
-});
+const admsHandlers = {
+  handleGetCdata: async (req: express.Request, res: express.Response) => {
+    const rawSn = String(req.query.SN || req.query.sn || '');
+    const clientIp = normalizeClientIp((req.headers['x-forwarded-for'] as string) || req.socket.remoteAddress || req.ip);
+    const access = await validateAdmsRequestAccess({
+      sn: rawSn,
+      clientIp,
+      endpoint: 'GET /iclock/cdata',
+      payloadPreview: JSON.stringify(req.query),
+      getDevices: () => getLatestDeviceConfig(),
+      devRejectedStore: admsRejectedDevStore,
+    });
+    if ('status' in access) {
+      return res.status(access.status).type('text/plain').send(`ERROR: ${access.motivo}`);
+    }
 
-app.get('/iclock/getrequest', (_req, res) => {
-  res.setHeader('Content-Type', 'text/plain');
-  return res.send('OK');
-});
+    const pushLogs = readJsonFile<any[]>(PUSH_LOGS_FILE, []);
+    pushLogs.unshift({
+      id: `plog-hs-${Date.now()}`,
+      dispositivo: access.device.name || 'ZKTeco ADMS',
+      serial: access.sn,
+      ip_origen: access.clientIp,
+      employeeCode: '-',
+      employee_name: 'Handshake ADMS GET /iclock/cdata',
+      employee_dni: '-',
+      punch_time: '-',
+      reception_time: new Date().toISOString(),
+      event_type: 'HEARTBEAT',
+      payload_original: JSON.stringify(req.query),
+      estado: 'VALIDA',
+      error: null,
+    });
+    writeJsonFile(PUSH_LOGS_FILE, pushLogs.slice(0, 300));
+    return res.type('text/plain').send(
+      [
+        `GET OPTION FROM: ${access.sn}`,
+        'Stamp=0',
+        'OpStamp=0',
+        'PhotoStamp=0',
+        'ErrorDelay=30',
+        'Delay=10',
+        'TransTimes=00:00;14:05',
+        'TransInterval=1',
+        'TransFlag=1111000000',
+        'Realtime=1',
+        'Encrypt=0',
+        '',
+      ].join('\n')
+    );
+  },
 
-app.post('/iclock/cdata', async (req, res) => {
-  try {
-    const result = await processAdmsPayload(req.body, req.query, req.headers, 'ICLOCK_CDATA');
-    res.setHeader('Content-Type', 'text/plain');
-    return res.send(`OK: ${result.count || 1}`);
-  } catch (err: any) {
-    res.setHeader('Content-Type', 'text/plain');
-    return res.send('OK: 1');
-  }
-});
+  handleGetCdataPhp: async (req: express.Request, res: express.Response) => {
+    const rawSn = String(req.query.SN || req.query.sn || '');
+    const clientIp = normalizeClientIp((req.headers['x-forwarded-for'] as string) || req.socket.remoteAddress || req.ip);
+    const access = await validateAdmsRequestAccess({
+      sn: rawSn,
+      clientIp,
+      endpoint: 'GET /iclock/cdata.php',
+      payloadPreview: JSON.stringify(req.query),
+      getDevices: () => getLatestDeviceConfig(),
+      devRejectedStore: admsRejectedDevStore,
+    });
+    if ('status' in access) {
+      return res.status(access.status).type('text/plain').send(`ERROR: ${access.motivo}`);
+    }
+    return res
+      .type('text/plain')
+      .send(`GET OPTION FROM: ${access.sn}\nStamp=0\nOpStamp=0\nErrorDelay=30\nDelay=10\nTransInterval=1\nRealtime=1\nEncrypt=0\n`);
+  },
 
-app.post('/iclock/cdata.php', async (req, res) => {
-  try {
-    const result = await processAdmsPayload(req.body, req.query, req.headers, 'ICLOCK_CDATA_PHP');
-    res.setHeader('Content-Type', 'text/plain');
-    return res.send(`OK: ${result.count || 1}`);
-  } catch (err: any) {
-    res.setHeader('Content-Type', 'text/plain');
-    return res.send('OK: 1');
-  }
-});
+  handleGetRequest: async (req: express.Request, res: express.Response) => {
+    const rawSn = String(req.query.SN || req.query.sn || '');
+    const clientIp = normalizeClientIp((req.headers['x-forwarded-for'] as string) || req.socket.remoteAddress || req.ip);
+    const access = await validateAdmsRequestAccess({
+      sn: rawSn,
+      clientIp,
+      endpoint: 'GET /iclock/getrequest',
+      payloadPreview: JSON.stringify(req.query),
+      getDevices: () => getLatestDeviceConfig(),
+      devRejectedStore: admsRejectedDevStore,
+    });
+    if ('status' in access) {
+      return res.status(access.status).type('text/plain').send(`ERROR: ${access.motivo}`);
+    }
+    return res.type('text/plain').send('OK');
+  },
+
+  handlePostCdata: async (req: express.Request, res: express.Response) => {
+    const rawSn = String(req.query.SN || req.query.sn || req.headers['x-zkteco-sn'] || '');
+    const clientIp = normalizeClientIp((req.headers['x-forwarded-for'] as string) || req.socket.remoteAddress || req.ip);
+    const rawText = typeof req.body === 'string' ? req.body : JSON.stringify(req.body || '');
+    const payloadBytes = Buffer.byteLength(rawText || '', 'utf8');
+
+    const access = await validateAdmsRequestAccess({
+      sn: rawSn,
+      clientIp,
+      endpoint: 'POST /iclock/cdata',
+      payloadPreview: rawText.slice(0, 300),
+      payloadBytes,
+      getDevices: () => getLatestDeviceConfig(),
+      devRejectedStore: admsRejectedDevStore,
+    });
+    if ('status' in access) {
+      return res.status(access.status).type('text/plain').send(`ERROR: ${access.motivo}`);
+    }
+
+    const bodyCheck = validateAdmsPayloadBody(req.body, req.query as Record<string, any>);
+    if ('motivo' in bodyCheck) {
+      await recordAdmsRejectedEvent(
+        {
+          device_sn: access.sn,
+          ip_origen: access.clientIp,
+          endpoint: 'POST /iclock/cdata',
+          motivo: bodyCheck.motivo,
+          detalle: bodyCheck.detalle,
+          payload_muestra: rawText.slice(0, 300),
+          payload_bytes: payloadBytes,
+        },
+        admsRejectedDevStore
+      );
+      return res.status(400).type('text/plain').send(`ERROR: ${bodyCheck.motivo}`);
+    }
+
+    try {
+      const result = await processAdmsPayload(req.body, { ...req.query, SN: access.sn }, req.headers, 'ICLOCK_CDATA');
+      return res.type('text/plain').send(`OK: ${result.count || 0}`);
+    } catch (err: any) {
+      await recordAdmsRejectedEvent(
+        {
+          device_sn: access.sn,
+          ip_origen: access.clientIp,
+          endpoint: 'POST /iclock/cdata',
+          motivo: 'ERROR_PROCESAMIENTO',
+          detalle: err?.message || 'Error procesando payload ADMS.',
+          payload_muestra: rawText.slice(0, 300),
+          payload_bytes: payloadBytes,
+        },
+        admsRejectedDevStore
+      );
+      return res.status(500).type('text/plain').send('ERROR: INTERNAL');
+    }
+  },
+
+  handlePostCdataPhp: async (req: express.Request, res: express.Response) => {
+    const rawSn = String(req.query.SN || req.query.sn || req.headers['x-zkteco-sn'] || '');
+    const clientIp = normalizeClientIp((req.headers['x-forwarded-for'] as string) || req.socket.remoteAddress || req.ip);
+    const rawText = typeof req.body === 'string' ? req.body : JSON.stringify(req.body || '');
+    const payloadBytes = Buffer.byteLength(rawText || '', 'utf8');
+
+    const access = await validateAdmsRequestAccess({
+      sn: rawSn,
+      clientIp,
+      endpoint: 'POST /iclock/cdata.php',
+      payloadPreview: rawText.slice(0, 300),
+      payloadBytes,
+      getDevices: () => getLatestDeviceConfig(),
+      devRejectedStore: admsRejectedDevStore,
+    });
+    if ('status' in access) {
+      return res.status(access.status).type('text/plain').send(`ERROR: ${access.motivo}`);
+    }
+
+    const bodyCheck = validateAdmsPayloadBody(req.body, req.query as Record<string, any>);
+    if ('motivo' in bodyCheck) {
+      await recordAdmsRejectedEvent(
+        {
+          device_sn: access.sn,
+          ip_origen: access.clientIp,
+          endpoint: 'POST /iclock/cdata.php',
+          motivo: bodyCheck.motivo,
+          detalle: bodyCheck.detalle,
+          payload_muestra: rawText.slice(0, 300),
+          payload_bytes: payloadBytes,
+        },
+        admsRejectedDevStore
+      );
+      return res.status(400).type('text/plain').send(`ERROR: ${bodyCheck.motivo}`);
+    }
+
+    try {
+      const result = await processAdmsPayload(req.body, { ...req.query, SN: access.sn }, req.headers, 'ICLOCK_CDATA_PHP');
+      return res.type('text/plain').send(`OK: ${result.count || 0}`);
+    } catch (err: any) {
+      await recordAdmsRejectedEvent(
+        {
+          device_sn: access.sn,
+          ip_origen: access.clientIp,
+          endpoint: 'POST /iclock/cdata.php',
+          motivo: 'ERROR_PROCESAMIENTO',
+          detalle: err?.message || 'Error procesando payload ADMS.',
+          payload_muestra: rawText.slice(0, 300),
+          payload_bytes: payloadBytes,
+        },
+        admsRejectedDevStore
+      );
+      return res.status(500).type('text/plain').send('ERROR: INTERNAL');
+    }
+  },
+};
+
+app.get('/iclock/cdata', admsHandlers.handleGetCdata);
+app.get('/iclock/cdata.php', admsHandlers.handleGetCdataPhp);
+app.get('/iclock/getrequest', admsHandlers.handleGetRequest);
+app.post('/iclock/cdata', admsHandlers.handlePostCdata);
+app.post('/iclock/cdata.php', admsHandlers.handlePostCdataPhp);
 
 app.post('/api/zkteco/push', async (req, res) => {
   try {
@@ -7131,7 +7227,7 @@ app.post('/api/zkteco/ingest-punches', async (req, res) => {
       db_error: integration.dbError,
       last_sync: new Date().toISOString(),
       message: statusCode === 'DB_ERROR'
-        ? `Marcaciones leídas (${integration.newlyAdded}), pero falló el guardado en Supabase: ${integration.dbError}`
+        ? `Marcaciones leídas (${integration.newlyAdded}), pero falló el guardado en PostgreSQL central: ${integration.dbError}`
         : integration.newlyAdded > 0
         ? `Marcaciones recibidas y almacenadas: ${integration.newlyAdded} nuevas (${integration.duplicatesSkipped} duplicadas omitidas, ${integration.unidentifiedCount} pendientes de identificación).`
         : `Lectura exitosa sin marcaciones nuevas (${punches.length} revisadas).`,
@@ -7222,133 +7318,18 @@ app.post('/api/zkteco/diagnose-pipeline', async (req, res) => {
   });
 });
 
-// GET /api/supabase/config, GET /api/supabase/status & POST /api/supabase/config
-app.get('/api/supabase/config', (_req, res) => {
-  const isPlaceholder = isPlaceholderSupabaseUrlServer(SUPABASE_URL);
-  return res.json({
-    success: true,
-    configured: !isPlaceholder,
-    isPlaceholder,
-    url: SUPABASE_URL,
-    anonKey: isPlaceholder ? '' : SUPABASE_ANON_KEY,
-  });
-});
-
-app.get('/api/supabase/status', async (_req, res) => {
-  const isPlaceholder = isPlaceholderSupabaseUrlServer(SUPABASE_URL);
-
-  const localCounts = {
-    trabajadores: readJsonFile<any[]>(EMPLOYEES_FILE, []).length,
-    dependencias: readJsonFile<any[]>(DEPENDENCIAS_FILE, []).length,
-    direcciones: readJsonFile<any[]>(DIRECCIONES_FILE, []).length,
-    areas_oficinas: readJsonFile<any[]>(AREAS_FILE, []).length,
-    horarios: readJsonFile<any[]>(HORARIOS_FILE, []).length,
-    turnos: readJsonFile<any[]>(TURNOS_FILE, []).length,
-    papeletas: readJsonFile<any[]>(PAPELETAS_FILE, []).length,
-    vacaciones: readJsonFile<any[]>(VACACIONES_FILE, []).length,
-    encargaturas: readJsonFile<any[]>(ENCARGATURAS_FILE, []).length,
-    dispositivos_zkteco: readJsonFile<any[]>(DEVICES_FILE, []).length,
-    usuarios_reloj: readJsonFile<any[]>(DEVICE_USERS_FILE, []).length,
-    marcaciones_raw: readJsonFile<any[]>(RAW_PUNCHES_FILE, []).length,
-    asistencias: readJsonFile<any[]>(ATTENDANCE_FILE, []).length,
-    auditoria: readJsonFile<any[]>(AUDIT_LOGS_FILE, []).length,
-  };
-
-  if (isPlaceholder) {
-    return res.json({
-      connected: false,
-      isPlaceholder: true,
-      schemaReady: false,
-      cloudSyncCount: 0,
-      supabaseUrl: SUPABASE_URL,
-      tablesCount: localCounts,
-      message: 'Instancia Supabase no configurada (usando almacenamiento local en servidor/escritorio).',
-    });
-  }
-
-  try {
-    const [sbCheck, syncTableCheck] = await Promise.all([
-      withServerTimeout(
-        Promise.resolve(supabaseServer.from('marcaciones_raw').select('id', { count: 'exact', head: true })),
-        2500,
-        'Timeout verificando Supabase'
-      ).catch((e: any) => ({ error: e })),
-      withServerTimeout(
-        Promise.resolve(supabaseServer.from('drac_sync_records').select('entity_id', { count: 'exact', head: true })),
-        2500,
-        'Timeout verificando drac_sync_records'
-      ).catch((e: any) => ({ error: e })),
-    ]);
-    const syncTableOk = !(syncTableCheck as any)?.error;
-    const baseOk = !(sbCheck as any)?.error;
-    return res.json({
-      connected: baseOk || syncTableOk,
-      isPlaceholder: false,
-      schemaReady: syncTableOk,
-      cloudSyncCount: Number((syncTableCheck as any)?.count || 0),
-      supabaseUrl: SUPABASE_URL,
-      tablesCount: localCounts,
-      error: !syncTableOk
-        ? (syncTableCheck as any)?.error?.message || 'Tabla drac_sync_records no encontrada en Supabase. Ejecute el script SQL actualizado.'
-        : (sbCheck as any)?.error?.message || null,
-    });
-  } catch (err: any) {
-    return res.json({
-      connected: false,
-      isPlaceholder: false,
-      schemaReady: false,
-      cloudSyncCount: 0,
-      supabaseUrl: SUPABASE_URL,
-      tablesCount: localCounts,
-      error: err?.message || 'Error conectando a Supabase',
-    });
-  }
-});
-
-app.post('/api/supabase/config', (req, res) => {
-  const { url, anonKey } = req.body || {};
-  const cleanUrl = String(url || '').trim().replace(/\/rest\/v1\/?$/, '').replace(/\/+$/, '');
-  const cleanKey = String(anonKey || '').trim();
-  if (!cleanUrl || !cleanKey) {
-    return res.status(400).json({ success: false, message: 'URL y Anon Key de Supabase son obligatorios.' });
-  }
-  SUPABASE_URL = cleanUrl;
-  SUPABASE_ANON_KEY = cleanKey;
-  supabaseServer = createClient(SUPABASE_URL, SUPABASE_ANON_KEY);
-  const cfgPayload = { url: SUPABASE_URL, anonKey: SUPABASE_ANON_KEY, updatedAt: new Date().toISOString() };
-  writeJsonFile(resolveSafeChildPath(STORAGE_DIRS.configDir, 'supabase-config.json'), cfgPayload);
-  writeJsonFile(resolveSafeChildPath(STORAGE_DIRS.dataDir, 'supabase-config.json'), cfgPayload);
-
-  if (!isPlaceholderSupabaseUrlServer(SUPABASE_URL)) {
-    enqueueAllLocalEntitiesToOutbox(STORAGE_DIRS, { forceAll: false });
-    (async () => {
-      await flushServerOutbox({ dirs: STORAGE_DIRS, supabaseServer, supabaseUrl: SUPABASE_URL, timeoutMs: 5000 }).catch(() => {});
-      await pullAllEntitiesFromSupabase({ dirs: STORAGE_DIRS, supabaseServer, supabaseUrl: SUPABASE_URL, forceFull: true }).catch(() => {});
-    })();
-  }
-
-  return res.json({ success: true, supabaseUrl: SUPABASE_URL });
-});
-
 // =========================================================================
-// SISTEMA DE ALMACENAMIENTO SEGURO, VERSIONADO, RESPALDOS Y COLA OUTBOX
+// SISTEMA DE ALMACENAMIENTO SEGURO, VERSIONADO Y RESPALDOS
 // =========================================================================
 
 app.get('/api/system/storage-status', (_req, res) => {
   const report = getStorageStatusReport(STORAGE_DIRS, APP_VERSION, BUILD_DATE);
-  const outbox = getOutboxSummary(STORAGE_DIRS);
   return res.json({
     success: true,
     ...report,
-    outbox: {
-      total: outbox.total,
-      pending: outbox.pending,
-      synced: outbox.synced,
-      conflicts: outbox.conflicts,
-      last_push_at: outbox.cursor.last_push_at,
-      last_pull_at: outbox.cursor.last_pull_at,
-      desktop_node_id: outbox.cursor.desktop_node_id,
-    },
+    postgresConfigured: isPostgresConfigured(),
+    devModeNoDb: isDevNoDbMode(),
+    devModeWarning: isDevNoDbMode() ? DEV_NO_DB_WARNING : null,
   });
 });
 
@@ -7375,119 +7356,92 @@ app.post('/api/system/backup', (req, res) => {
   });
 });
 
-app.get('/api/sync/outbox', (_req, res) => {
-  return res.json({
-    success: true,
-    cloudConfigured: !isPlaceholderSupabaseUrlServer(SUPABASE_URL),
-    ...getOutboxSummary(STORAGE_DIRS),
+const appendAuthAudit = (entry: Record<string, any>) => {
+  const auditLogs = readJsonFile<any[]>(AUDIT_LOGS_FILE, []);
+  auditLogs.unshift({
+    id: `audit-auth-${Date.now()}`,
+    timestamp: entry.timestamp || new Date().toISOString(),
+    user_id: entry.username || 'system',
+    user_name: entry.username || 'Sistema DRAC',
+    user_role: 'SISTEMA',
+    action: entry.action || 'AUTH_EVENT',
+    entity: entry.module || 'SEGURIDAD',
+    entity_id: entry.username || 'auth',
+    details: `Evento de seguridad servidor: ${entry.action}`,
   });
+  writeJsonFile(AUDIT_LOGS_FILE, auditLogs.slice(0, 500));
+};
+
+const authDeps = {
+  readEmployees: () => readJsonFile<any[]>(EMPLOYEES_FILE, []),
+  writeEmployees: (emps: any[]) => writeJsonFile(EMPLOYEES_FILE, emps),
+  appendAudit: appendAuthAudit,
+};
+
+registerAuthRoutes(app, authDeps);
+
+registerMarcacionesRoutes(app, {
+  readPunches: () => readJsonFile<any[]>(RAW_PUNCHES_FILE, []),
+  writePunches: (list) => writeJsonFile(RAW_PUNCHES_FILE, list),
+  readEmployees: () => readJsonFile<any[]>(EMPLOYEES_FILE, []),
+  readDevices: () => readJsonFile<any[]>(DEVICES_FILE, []),
+  writeDevices: (list) => writeJsonFile(DEVICES_FILE, list),
+  readDeviceUsers: () => readJsonFile<BiometricDeviceUser[]>(DEVICE_USERS_FILE, []),
+  writeDeviceUsers: (list) => writeJsonFile(DEVICE_USERS_FILE, list),
+  readAttendance: () => readJsonFile<any[]>(ATTENDANCE_FILE, []),
+  writeAttendance: (list) => writeJsonFile(ATTENDANCE_FILE, list),
+  readReglas: () => readJsonFile<ReglasAsistenciaConfig | null>(REGLAS_ASISTENCIA_FILE, DEFAULT_REGLAS_ASISTENCIA),
+  writeReglas: (cfg) => writeJsonFile(REGLAS_ASISTENCIA_FILE, cfg),
+  readRejectedAdms: () => readJsonFile<AdmsRejectedEventRecord[]>(ADMS_REJECTED_FILE, []),
+  getScheduleForEmployee: getScheduleForEmployeeFromLocal,
+  appendAudit: appendAuthAudit,
 });
 
-app.post('/api/sync/outbox', (req, res) => {
-  const { entity_type, entity_id, operation = 'UPSERT', payload = {}, record_version, origin } = req.body || {};
-  if (!entity_type || !entity_id) {
-    return res.status(400).json({ success: false, message: 'entity_type y entity_id son obligatorios.' });
-  }
-  const item = enqueueOutboxEvent(STORAGE_DIRS, {
-    entity_type,
-    entity_id,
-    operation,
-    payload,
-    record_version,
-    origin,
-  });
-  triggerImmediateOutboxFlush();
-  return res.status(201).json({ success: true, item });
-});
-
-app.post('/api/sync/outbox/flush', async (_req, res) => {
-  const result = await flushServerOutbox({
-    dirs: STORAGE_DIRS,
-    supabaseServer,
-    supabaseUrl: SUPABASE_URL,
-  });
-  return res.json(result);
-});
-
-app.post('/api/sync/pull', async (req, res) => {
-  const pullRes = await pullAllEntitiesFromSupabase({
-    dirs: STORAGE_DIRS,
-    supabaseServer,
-    supabaseUrl: SUPABASE_URL,
-    forceFull: Boolean(req.body?.forceFull),
-  });
-  if (!pullRes.cloudConfigured) {
-    return res.json({
-      success: false,
-      cloudConfigured: false,
-      message: 'Instancia Supabase central no configurada. Operando con base local persistente.',
-      cursor: pullRes.cursor,
-    });
-  }
-  return res.status(pullRes.success ? 200 : 207).json({
-    success: pullRes.success,
-    cloudConfigured: true,
-    pullSummary: pullRes.pullSummary,
-    totalChanges: pullRes.totalChanges,
-    cursor: pullRes.cursor,
-    message: pullRes.error || `Sincronización incremental completada (${pullRes.totalChanges} cambios aplicados).`,
-  });
-});
-
-app.post('/api/sync/full-sync', async (req, res) => {
-  if (isPlaceholderSupabaseUrlServer(SUPABASE_URL)) {
-    return res.json({
-      success: false,
-      cloudConfigured: false,
-      message: 'Configure una URL y Anon Key válidas de Supabase antes de ejecutar la sincronización completa.',
-    });
-  }
-
-  const enqueued = enqueueAllLocalEntitiesToOutbox(STORAGE_DIRS, {
-    forceAll: req.body?.forceAll !== false,
-  });
-  const pushRes = await flushServerOutbox({
-    dirs: STORAGE_DIRS,
-    supabaseServer,
-    supabaseUrl: SUPABASE_URL,
-    timeoutMs: 6000,
-  });
-  const pullRes = await pullAllEntitiesFromSupabase({
-    dirs: STORAGE_DIRS,
-    supabaseServer,
-    supabaseUrl: SUPABASE_URL,
-    forceFull: true,
-  });
-
-  return res.json({
-    success: pushRes.success && pullRes.success,
-    cloudConfigured: true,
-    enqueued,
-    push: pushRes,
-    pull: pullRes,
-    message:
-      pushRes.success && pullRes.success
-        ? `Sincronización bidireccional completa: ${pushRes.synced} enviados a la nube y ${pullRes.totalChanges} actualizados desde Supabase.`
-        : pushRes.errors[0] || pullRes.error || 'Sincronización parcial con avisos pendientes en Outbox.',
-  });
+app.get('/api/system/postgres-status', async (_req, res) => {
+  const status = await checkPostgresHealth();
+  return res.json({ success: true, ...status });
 });
 
 // GET /api/health
-app.get('/api/health', (req, res) => {
+app.get('/api/health', (_req, res) => {
+  const devNoDb = isDevNoDbMode();
   return res.json({
     status: 'OK',
     appVersion: APP_VERSION,
     schemaVersion: STORAGE_BOOT.versionState.schema_version,
     migrationStatus: STORAGE_BOOT.versionState.last_migration_status,
+    postgresConfigured: isPostgresConfigured(),
+    devModeNoDb: devNoDb,
+    devModeWarning: devNoDb ? DEV_NO_DB_WARNING : null,
     timestamp: new Date().toISOString(),
   });
 });
 
 // ---------------------------------------------------------------------------
-// 4. VITE DEV SERVER INTEGRATION & STATIC ASSETS
+// 4. VITE DEV SERVER INTEGRATION, WEBSOCKET EN VIVO & ARRANQUE SEGURO
 // ---------------------------------------------------------------------------
 
 async function startServer() {
+  // Validación estricta de PostgreSQL en producción o cuando DATABASE_URL/PGHOST está configurado
+  if (isStrictPostgresRequired()) {
+    const pgHealth = await checkPostgresHealth();
+    if (!pgHealth.connected) {
+      console.error(
+        `[FATAL DRAC SERVER] PostgreSQL es obligatorio en este entorno y no pudo conectarse: ${pgHealth.error || 'conexión rechazada'}`
+      );
+      process.exit(1);
+    }
+    console.log(
+      `[DRAC POSTGRESQL] Conectado correctamente a '${pgHealth.database}' (${pgHealth.latencyMs}ms).`
+    );
+  } else if (isDevNoDbMode()) {
+    console.warn(`\n⚠️  [DRAC DEV] ${DEV_NO_DB_WARNING}\n`);
+  }
+
+  await seedInitialAdminFromEnvIfNeeded(authDeps).catch((err) => {
+    console.warn('[DRAC BOOTSTRAP ADMIN]', err?.message || err);
+  });
+
   if (process.env.NODE_ENV !== 'production') {
     const { createServer: createViteServer } = await import('vite');
     const vite = await createViteServer({
@@ -7507,43 +7461,65 @@ async function startServer() {
     }
   }
 
-  const server = app.listen(PORT, '0.0.0.0', () => {
-    console.log(`[DRAC ZKTECO SERVER] Servidor institucional escuchando en http://0.0.0.0:${PORT}`);
+  const httpServer = http.createServer(app);
 
-    const runBidirectionalSync = async (isBoot = false) => {
-      if (isPlaceholderSupabaseUrlServer(SUPABASE_URL)) return;
-      if (isBoot) {
-        enqueueAllLocalEntitiesToOutbox(STORAGE_DIRS, { forceAll: false });
-      }
-      await flushServerOutbox({
-        dirs: STORAGE_DIRS,
-        supabaseServer,
-        supabaseUrl: SUPABASE_URL,
-      }).catch(() => {});
-      await pullAllEntitiesFromSupabase({
-        dirs: STORAGE_DIRS,
-        supabaseServer,
-        supabaseUrl: SUPABASE_URL,
-        forceFull: isBoot,
-      }).catch(() => {});
-    };
-
-    const bootTimer = setTimeout(() => {
-      runBidirectionalSync(true).catch(() => {});
-    }, 2500);
-    if (typeof bootTimer.unref === 'function') bootTimer.unref();
-
-    // Ciclo automático bidireccional (Push + Pull) cada 15s cuando Supabase está configurado
-    const outboxTimer = setInterval(() => {
-      runBidirectionalSync(false).catch(() => {});
-    }, 15000);
-    if (typeof outboxTimer.unref === 'function') outboxTimer.unref();
+  attachWebSocketServer(httpServer, {
+    resolveEmployeeForEvent: async (deviceSn, employeeCode) => {
+      if (!employeeCode) return {};
+      const employees = readJsonFile<any[]>(EMPLOYEES_FILE, []);
+      const deviceUsers = readJsonFile<BiometricDeviceUser[]>(DEVICE_USERS_FILE, []);
+      const resolved = resolveEmployeeForDevicePin(employees, deviceUsers, deviceSn || '', employeeCode);
+      return {
+        employeeId: resolved.employee?.id || null,
+        dni: resolved.employee?.dni || null,
+        pin: employeeCode,
+      };
+    },
+    getUserIdentities: async (claims) => getWorkerIdentityCodes(claims),
   });
-  server.on('error', (err: any) => {
-    console.error(`[DRAC ZKTECO SERVER] Aviso en puerto ${PORT}:`, err?.code || err?.message);
+
+  httpServer.listen(PORT, BIND_HOST, () => {
+    console.log(`[DRAC ZKTECO SERVER] Servidor HTTP + WebSocket (/ws) escuchando en http://${BIND_HOST}:${PORT}`);
   });
+  httpServer.on('error', (err: any) => {
+    console.error(`[DRAC ZKTECO SERVER] Error en puerto ${PORT}:`, err?.code || err?.message);
+  });
+
+  // Listener HTTP dedicado y aislado exclusivamente para tráfico ADMS (/iclock/*) de relojes físicos
+  const admsEnabled = String(process.env.ADMS_ENABLED || 'true').toLowerCase() !== 'false';
+  const admsPort = Number(process.env.ADMS_PORT || 0);
+  const admsBindHost = String(process.env.ADMS_BIND_HOST || BIND_HOST).trim() || BIND_HOST;
+  if (admsEnabled && Number.isFinite(admsPort) && admsPort > 0 && admsPort !== PORT) {
+    const admsApp = createIsolatedAdmsApp({
+      ...admsHandlers,
+      onOversizedBody: (req, maxSize) => {
+        recordAdmsRejectedEvent(
+          {
+            device_sn: String(req.query.SN || req.query.sn || '').trim().toUpperCase() || null,
+            ip_origen: normalizeClientIp((req.headers['x-forwarded-for'] as string) || req.socket.remoteAddress || req.ip),
+            endpoint: req.path,
+            motivo: 'PAYLOAD_EXCEDE_LIMITE',
+            detalle: `El tamaño del payload ADMS excedió el máximo permitido (${maxSize}).`,
+            payload_muestra: null,
+            payload_bytes: Number(req.headers['content-length'] || 0),
+          },
+          admsRejectedDevStore
+        ).catch(() => {});
+      },
+    });
+    const admsServer = http.createServer(admsApp);
+    admsServer.listen(admsPort, admsBindHost, () => {
+      console.log(`[DRAC ADMS LISTENER] Puerto HTTP exclusivo /iclock/* escuchando en http://${admsBindHost}:${admsPort}`);
+    });
+    admsServer.on('error', (err: any) => {
+      console.error(`[DRAC ADMS LISTENER] Error en puerto ${admsPort}:`, err?.code || err?.message);
+    });
+  }
 }
 
 startServer().catch((err) => {
   console.error('[SERVER STARTUP ERROR]', err);
+  if (isStrictPostgresRequired()) {
+    process.exit(1);
+  }
 });

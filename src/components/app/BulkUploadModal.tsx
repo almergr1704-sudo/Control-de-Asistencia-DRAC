@@ -76,7 +76,7 @@ export const BulkUploadModal: React.FC<BulkUploadModalProps> = ({
   cargos,
   employees,
   encargaturas = [],
-  activeRole = 'ADMIN_GENERAL',
+  activeRole = 'SUPER_ADMIN',
   onConfirmDirecciones = () => {},
   onConfirmAreas = () => {},
   onConfirmTrabajadores = () => {},

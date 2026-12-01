@@ -34,7 +34,7 @@ import {
 } from 'lucide-react';
 import { DispositivoZkTeco, Employee, DracZkAgent, AgentCommand } from '../../types';
 import { normalizePersonName } from '../../utils/nameUtils';
-import { getApiUrl } from '../../utils/apiConfig';
+import { apiFetch } from '../../lib/apiClient';
 
 interface DracZkAgentSectionProps {
   devices: DispositivoZkTeco[];
@@ -128,7 +128,7 @@ export const DracZkAgentSection: React.FC<DracZkAgentSectionProps> = ({
           const res = await electronAPI.getBioTimeConfig();
           applyBt(res?.config || res);
         } else {
-          const res = await fetch(getApiUrl('/api/zkteco/biotime/config'));
+          const res = await apiFetch('/api/zkteco/biotime/config');
           const data = await res.json();
           if (data?.config) applyBt(data.config);
         }
@@ -191,7 +191,7 @@ export const DracZkAgentSection: React.FC<DracZkAgentSectionProps> = ({
     setIsUploadingUsb(true);
     try {
       const targetDev = devices.find((d) => d.id === selectedDeviceForUserSync) || devices[0];
-      const res = await fetch(getApiUrl('/api/zkteco/upload-attlog'), {
+      const res = await apiFetch('/api/zkteco/upload-attlog', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
@@ -234,7 +234,7 @@ export const DracZkAgentSection: React.FC<DracZkAgentSectionProps> = ({
   const fetchAgents = async () => {
     try {
       setLoading(true);
-      const res = await fetch(getApiUrl('/api/zkteco/agent/status'));
+      const res = await apiFetch('/api/zkteco/agent/status');
       if (res.ok) {
         const data = await res.json();
         if (data.success && Array.isArray(data.data)) {
@@ -261,7 +261,7 @@ export const DracZkAgentSection: React.FC<DracZkAgentSectionProps> = ({
   const handleFetchDownloadPackage = async () => {
     try {
       setIsDownloading(true);
-      const res = await fetch(getApiUrl('/api/zkteco/agent/download-package'));
+      const res = await apiFetch('/api/zkteco/agent/download-package');
       if (res.ok) {
         const data = await res.json();
         setDownloadPackageData(data);
@@ -408,8 +408,7 @@ export const DracZkAgentSection: React.FC<DracZkAgentSectionProps> = ({
     try {
       const btCfg = command === 'SYNC_BIOTIME' ? getSavedBioTimeConfig(targetDev) : null;
       if (btCfg) persistBioTimeQuickSettings(btCfg);
-      const url = getApiUrl('/api/zkteco/agent/command');
-      const res = await fetch(url, {
+      const res = await apiFetch('/api/zkteco/agent/command', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({

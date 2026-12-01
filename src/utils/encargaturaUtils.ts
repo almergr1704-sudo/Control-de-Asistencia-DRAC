@@ -1,4 +1,10 @@
 import { Employee, Encargatura, OrganoType, RoleType } from '../types';
+import {
+  isBossOrDirectorRole,
+  isHrAdminRole,
+  normalizeRole,
+  normalizeRoleList,
+} from './roleUtils';
 
 export const VALID_JEFE_ORGANO_TYPES: OrganoType[] = [
   'DIRECCION',
@@ -13,20 +19,11 @@ export const VALID_JEFE_ORGANO_TYPES: OrganoType[] = [
  */
 export function getEmployeeAssignedRoles(emp?: Employee | null): RoleType[] {
   if (!emp) return ['TRABAJADOR'];
-  const base: RoleType[] = ['TRABAJADOR'];
-  const assigned = emp.assigned_roles || [];
-  
-  assigned.forEach((r) => {
-    if (!base.includes(r)) {
-      base.push(r);
-    }
-  });
-
-  if (emp.role && !base.includes(emp.role)) {
-    base.push(emp.role);
+  const list = normalizeRoleList(emp.assigned_roles, emp.role);
+  if (!list.includes('TRABAJADOR')) {
+    list.unshift('TRABAJADOR');
   }
-
-  return base;
+  return list;
 }
 
 /**
@@ -218,13 +215,7 @@ export function canApproveAsBoss(params: {
   // 3. REVISAR SI ES EL JEFE INMEDIATO TITULAR (Sin encargatura activa que lo suspenda)
   if (bossEmployee) {
     const roles = getEmployeeAssignedRoles(bossEmployee);
-    const hasJefeRole =
-      roles.includes('JEFE') ||
-      roles.includes('SUPERVISOR') ||
-      roles.includes('DIRECTOR_GENERAL') ||
-      roles.includes('JEFE_RRHH') ||
-      roles.includes('ADMIN_GENERAL') ||
-      roles.includes('HR_ADMIN');
+    const hasJefeRole = roles.some((r) => isBossOrDirectorRole(r) || isHrAdminRole(r));
     
     if (hasJefeRole) {
       // Supervisor directo del trabajador
@@ -245,13 +236,13 @@ export function canApproveAsBoss(params: {
       if (
         bossEmployee.area_id &&
         bossEmployee.area_id === requesterEmployee.area_id &&
-        (bossEmployee.is_jefe_director || roles.includes('JEFE') || roles.includes('SUPERVISOR'))
+        (bossEmployee.is_jefe_director || roles.some((r) => normalizeRole(r) === 'JEFE_AREA' || isBossOrDirectorRole(r)))
       ) {
         return { canApprove: true, isEncargado: false, reason: 'Jefe Inmediato de Área / Oficina' };
       }
 
       // Administrador / RRHH con facultad global
-      if (roles.includes('ADMIN_GENERAL') || roles.includes('HR_ADMIN') || roles.includes('JEFE_RRHH')) {
+      if (roles.some((r) => isHrAdminRole(r))) {
         return { canApprove: true, isEncargado: false, reason: 'Autoridad Administrativa Institucional' };
       }
     }
@@ -304,7 +295,7 @@ export function isWorkerInBossScope(params: {
   if (bossEmployee.dni === workerEmployee.dni) return false;
 
   const roles = getEmployeeAssignedRoles(bossEmployee);
-  if (roles.includes('ADMIN_GENERAL') || roles.includes('HR_ADMIN') || roles.includes('JEFE_RRHH')) {
+  if (roles.some((r) => isHrAdminRole(r))) {
     return true;
   }
 

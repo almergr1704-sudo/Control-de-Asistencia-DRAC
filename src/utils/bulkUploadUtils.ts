@@ -74,12 +74,14 @@ export const ALLOWED_CONDICIONES: CondicionLaboral[] = [
 ];
 
 export const ALLOWED_ADDITIONAL_ROLES: { code: RoleType; label: string }[] = [
-  { code: 'JEFE', label: 'JEFE INMEDIATO' },
-  { code: 'HR_ADMIN', label: 'JEFE DE RECURSOS HUMANOS' },
-  { code: 'SECURITY_GUARD', label: 'SEGURIDAD' },
+  { code: 'JEFE_AREA', label: 'JEFE DE ÁREA / UNIDAD' },
+  { code: 'JEFE_RRHH', label: 'JEFE DE RECURSOS HUMANOS' },
+  { code: 'RRHH', label: 'ESPECIALISTA RRHH' },
+  { code: 'VIGILANCIA', label: 'VIGILANCIA / GARITA' },
   { code: 'CONTROL_ASISTENCIA', label: 'CONTROL DE ASISTENCIA' },
-  { code: 'DIRECTOR_GENERAL', label: 'DIRECTOR GENERAL' },
-  { code: 'ADMIN_GENERAL', label: 'ADMINISTRADOR GENERAL' },
+  { code: 'DIRECTOR_DEPENDENCIA', label: 'DIRECTOR DE DEPENDENCIA' },
+  { code: 'ADMINISTRADOR_SISTEMA', label: 'ADMINISTRADOR DEL SISTEMA' },
+  { code: 'SUPER_ADMIN', label: 'SUPER ADMINISTRADOR' },
 ];
 
 // Helper para normalizar cadenas (quitar tildes, mayúsculas, espacios)

@@ -1,10 +1,11 @@
-const { app, BrowserWindow, ipcMain, dialog, safeStorage } = require('electron');
+const { app, BrowserWindow, ipcMain, dialog, safeStorage, Tray, Menu, Notification, nativeImage } = require('electron');
 const path = require('path');
 const fs = require('fs');
 const net = require('net');
 const os = require('os');
 const http = require('http');
 const crypto = require('crypto');
+const { createCollectorService } = require('./collectorService.cjs');
 
 let firewallManager;
 try {
@@ -39,8 +40,27 @@ try {
 }
 
 let mainWindow = null;
+let tray = null;
+let collectorService = null;
+let isQuitting = false;
+let quitFlushCompleted = false;
 const isDev = process.env.NODE_ENV === 'development' || !app.isPackaged;
 const DESKTOP_PORT = process.env.PORT || 3000;
+
+const gotSingleInstanceLock = app.requestSingleInstanceLock();
+if (!gotSingleInstanceLock) {
+  app.quit();
+} else {
+  app.on('second-instance', () => {
+    if (mainWindow) {
+      if (mainWindow.isMinimized()) mainWindow.restore();
+      mainWindow.show();
+      mainWindow.focus();
+    } else if (app.isReady()) {
+      createWindow();
+    }
+  });
+}
 
 // Configurar logging seguro y descriptivo
 function log(msg) {
@@ -475,6 +495,20 @@ async function createWindow() {
       mainWindow.loadURL(`http://localhost:${DESKTOP_PORT}`);
     });
   }
+
+  mainWindow.on('close', (event) => {
+    if (!isQuitting && tray) {
+      event.preventDefault();
+      mainWindow.hide();
+      updateTrayMenu();
+      showDesktopNotification(
+        'Colector DRAC activo en segundo plano',
+        'La aplicación sigue recopilando y sincronizando marcaciones desde la bandeja del sistema.',
+        'tray-minimize',
+        120_000
+      );
+    }
+  });
 
   mainWindow.on('closed', () => {
     mainWindow = null;
@@ -1915,28 +1949,281 @@ ipcMain.handle('window:is-maximized', () => {
 });
 
 // =========================================================================
+// BANDEJA DEL SISTEMA (TRAY), NOTIFICACIONES Y COLECTOR AUTOMÁTICO
+// =========================================================================
+
+const lastNotifyTimestamps = new Map();
+
+function showDesktopNotification(title, body, throttleKey = '', throttleMs = 15000) {
+  try {
+    if (throttleKey) {
+      const prev = lastNotifyTimestamps.get(throttleKey) || 0;
+      if (Date.now() - prev < throttleMs) return;
+      lastNotifyTimestamps.set(throttleKey, Date.now());
+    }
+    if (typeof Notification?.isSupported === 'function' && Notification.isSupported()) {
+      const n = new Notification({
+        title: String(title || 'DRAC Colector Biométrico'),
+        body: String(body || ''),
+        silent: true,
+      });
+      n.on('click', () => {
+        if (mainWindow) {
+          if (mainWindow.isMinimized()) mainWindow.restore();
+          mainWindow.show();
+          mainWindow.focus();
+        } else {
+          createWindow();
+        }
+      });
+      n.show();
+    }
+  } catch (_) {}
+}
+
+function resolveTrayIcon() {
+  const candidates = [
+    path.join(__dirname, '..', 'build', 'icon.png'),
+    path.join(__dirname, '..', 'public', 'icon.png'),
+  ];
+  for (const p of candidates) {
+    if (fs.existsSync(p)) {
+      try {
+        const img = nativeImage.createFromPath(p);
+        if (!img.isEmpty()) {
+          return process.platform === 'win32' ? img.resize({ width: 16, height: 16 }) : img;
+        }
+      } catch (_) {}
+    }
+  }
+  return nativeImage.createEmpty();
+}
+
+function updateTrayMenu() {
+  if (!tray) return;
+  const status = collectorService ? collectorService.getStatus() : null;
+  const onlineCount = status ? status.devices.filter((d) => d.status === 'ONLINE').length : 0;
+  const totalCount = status ? status.devices.length : 0;
+  const pendingCount = status ? status.outbox.pendingCount : 0;
+  const statusLine = status
+    ? `Colector ${status.running ? 'ACTIVO' : 'DETENIDO'} · Relojes: ${onlineCount}/${totalCount} · Pendientes: ${pendingCount}`
+    : 'Colector DRAC iniciando...';
+
+  tray.setToolTip(`DRAC Control de Asistencia — ${statusLine}`);
+  const menu = Menu.buildFromTemplate([
+    { label: statusLine, enabled: false },
+    ...(status?.tokenRevoked ? [{ label: 'ALERTA: Token de colector revocado', enabled: false }] : []),
+    { type: 'separator' },
+    {
+      label: 'Abrir Panel DRAC',
+      click: () => {
+        if (mainWindow) {
+          if (mainWindow.isMinimized()) mainWindow.restore();
+          mainWindow.show();
+          mainWindow.focus();
+        } else {
+          createWindow();
+        }
+      },
+    },
+    {
+      label: 'Sincronizar Outbox Ahora',
+      click: () => {
+        if (collectorService) {
+          collectorService.flushOutbox({ force: true }).catch(() => {});
+        }
+      },
+    },
+    { type: 'separator' },
+    {
+      label: 'Salir Completamente',
+      click: () => {
+        isQuitting = true;
+        app.quit();
+      },
+    },
+  ]);
+  tray.setContextMenu(menu);
+}
+
+function createTray() {
+  if (tray) return;
+  try {
+    tray = new Tray(resolveTrayIcon());
+    tray.on('double-click', () => {
+      if (mainWindow) {
+        if (mainWindow.isMinimized()) mainWindow.restore();
+        mainWindow.show();
+        mainWindow.focus();
+      } else {
+        createWindow();
+      }
+    });
+    updateTrayMenu();
+  } catch (err) {
+    log(`Aviso creando icono en bandeja del sistema: ${err.message}`);
+  }
+}
+
+function readLocalDevicesForCollector() {
+  try {
+    const devicesPath = getStorageFilePath('devices.json');
+    if (fs.existsSync(devicesPath)) {
+      const parsed = JSON.parse(fs.readFileSync(devicesPath, 'utf8'));
+      if (Array.isArray(parsed)) return parsed;
+    }
+  } catch (_) {}
+  return [];
+}
+
+function persistCollectorPunchesLocally(newPunches = []) {
+  if (!Array.isArray(newPunches) || newPunches.length === 0) return;
+  try {
+    const punchesPath = getStorageFilePath('raw-punches.json');
+    let currentList = [];
+    if (fs.existsSync(punchesPath)) {
+      try {
+        currentList = JSON.parse(fs.readFileSync(punchesPath, 'utf8'));
+      } catch (_) {}
+    }
+    const existingKeys = new Set(
+      (Array.isArray(currentList) ? currentList : []).map(
+        (p) => `${String(p.device_sn || '').toUpperCase()}_${p.employee_code || p.employee_dni}_${p.timestamp}`
+      )
+    );
+    const added = [];
+    for (const p of newPunches) {
+      const k = `${String(p.device_sn || '').toUpperCase()}_${p.employee_code || p.employee_dni}_${p.timestamp}`;
+      if (!existingKeys.has(k)) {
+        existingKeys.add(k);
+        added.push(p);
+      }
+    }
+    if (added.length > 0) {
+      const merged = [...added, ...(Array.isArray(currentList) ? currentList : [])].slice(0, 10000);
+      fs.writeFileSync(punchesPath, JSON.stringify(merged, null, 2), 'utf8');
+    }
+  } catch (err) {
+    log(`Aviso guardando marcaciones locales del colector: ${err.message}`);
+  }
+}
+
+ipcMain.handle('collector:get-config', async () => {
+  if (!collectorService) return { success: false, message: 'Colector aún no inicializado.' };
+  return { success: true, config: collectorService.getPublicConfig() };
+});
+
+ipcMain.handle('collector:save-config', async (_event, payload = {}) => {
+  if (!collectorService) return { success: false, message: 'Colector aún no inicializado.' };
+  return collectorService.saveConfig(payload);
+});
+
+ipcMain.handle('collector:get-status', async () => {
+  if (!collectorService) return { success: false, message: 'Colector aún no inicializado.' };
+  return { success: true, status: collectorService.getStatus() };
+});
+
+ipcMain.handle('collector:flush-outbox', async () => {
+  if (!collectorService) return { success: false, message: 'Colector aún no inicializado.' };
+  const result = await collectorService.flushOutbox({ force: true, timeoutMs: 10000 });
+  return { success: result?.success !== false, result, status: collectorService.getStatus() };
+});
+
+ipcMain.handle('collector:sync-device-clock', async (_event, deviceIdOrSn) => {
+  if (!collectorService) return { success: false, message: 'Colector aún no inicializado.' };
+  return await collectorService.syncDeviceClock(deviceIdOrSn);
+});
+
+ipcMain.handle('collector:retry-quarantine', async () => {
+  if (!collectorService) return { success: false, message: 'Colector aún no inicializado.' };
+  const res = collectorService.retryQuarantinedBatches();
+  return { ...res, status: collectorService.getStatus() };
+});
+
+// =========================================================================
 // CICLO DE VIDA DE LA APLICACIÓN
 // =========================================================================
 
-app.whenReady().then(async () => {
-  await createWindow();
-
-  // En Windows, verificar reglas del Firewall de Windows en segundo plano
-  if (process.platform === 'win32') {
-    firewallManager.ensureFirewallOnStartup().catch((err) => {
-      log(`Aviso en ensureFirewallOnStartup: ${err.message}`);
+if (gotSingleInstanceLock) {
+  app.whenReady().then(async () => {
+    collectorService = createCollectorService({
+      userDataDir: getBasePersistentDir(),
+      safeStorage,
+      zktecoDriver,
+      getDevices: readLocalDevicesForCollector,
+      getBioTimeParams: () => resolveBioTimeEffectiveParams({}),
+      appVersion: app.getVersion(),
+      isDev,
+      onNewPunches: (punches) => {
+        persistCollectorPunchesLocally(punches);
+        if (mainWindow && !mainWindow.isDestroyed()) {
+          mainWindow.webContents.send('collector:new-punches', punches);
+        }
+      },
+      onStatusChanged: (statusSnap) => {
+        updateTrayMenu();
+        if (mainWindow && !mainWindow.isDestroyed()) {
+          mainWindow.webContents.send('collector:status', statusSnap);
+        }
+      },
+      onNotify: ({ type, title, body }) => {
+        showDesktopNotification(title, body, type || 'collector', type === 'NEW_PUNCHES' ? 20_000 : 120_000);
+      },
+      setAutoStart: (enabled) => {
+        if (process.platform === 'win32' || process.platform === 'darwin') {
+          try {
+            app.setLoginItemSettings({ openAtLogin: Boolean(enabled) });
+          } catch (err) {
+            log(`Aviso configurando auto-arranque del SO: ${err.message}`);
+          }
+        }
+      },
+      logger: log,
     });
-  }
-});
 
-app.on('window-all-closed', () => {
-  if (process.platform !== 'darwin') {
-    app.quit();
-  }
-});
+    createTray();
+    await createWindow();
+    collectorService.start();
 
-app.on('activate', () => {
-  if (BrowserWindow.getAllWindows().length === 0) {
-    createWindow();
-  }
-});
+    // En Windows, verificar reglas del Firewall de Windows en segundo plano
+    if (process.platform === 'win32') {
+      firewallManager.ensureFirewallOnStartup().catch((err) => {
+        log(`Aviso en ensureFirewallOnStartup: ${err.message}`);
+      });
+    }
+  });
+
+  app.on('before-quit', async (event) => {
+    isQuitting = true;
+    if (collectorService && !quitFlushCompleted) {
+      event.preventDefault();
+      quitFlushCompleted = true;
+      try {
+        await collectorService.stop({ flushTimeoutMs: 4000 });
+      } catch (_) {}
+      if (tray) {
+        try {
+          tray.destroy();
+        } catch (_) {}
+        tray = null;
+      }
+      app.quit();
+    }
+  });
+
+  app.on('window-all-closed', () => {
+    // Mantener el colector corriendo en segundo plano cuando la ventana se cierra a la bandeja
+    if (isQuitting && process.platform !== 'darwin') {
+      app.quit();
+    }
+  });
+
+  app.on('activate', () => {
+    if (mainWindow) {
+      mainWindow.show();
+      mainWindow.focus();
+    } else if (BrowserWindow.getAllWindows().length === 0) {
+      createWindow();
+    }
+  });
+}

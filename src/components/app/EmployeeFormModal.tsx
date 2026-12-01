@@ -39,6 +39,7 @@ import { generateUniqueUsername, hashPassword } from '../../utils/userAuthUtils'
 import { generateNextDracCode } from '../../utils/dracCodeUtils';
 import { getNextDracCodeFromPostgres } from '../../services/employeeService';
 import { normalizePersonName } from '../../utils/nameUtils';
+import { getRoleLabel, isBossOrDirectorRole } from '../../utils/roleUtils';
 
 export interface SystemRoleDef {
   role: RoleType;
@@ -100,22 +101,54 @@ export const SYSTEM_ROLES_CATALOG: SystemRoleDef[] = [
     ],
   },
   {
-    role: 'JEFE',
-    label: 'Jefe Inmediato',
-    badge: 'Jefe Inmediato',
+    role: 'JEFE_AREA',
+    label: 'Jefe de Área / Unidad',
+    badge: 'Jefe de Área',
     isDefault: false,
     isSpecial: true,
     color: 'bg-amber-500/20 text-amber-300 border-amber-500/40',
     accentColor: 'text-amber-400',
     description:
-      'Perfil institucional para Directores, Jefes de Órganos de Apoyo, Jefes de Agencia y Jefes de Oficina con facultades de supervisión y visto bueno (VoBo) a solicitudes de salida.',
+      'Perfil institucional para Jefes de Área, Oficina, Órgano de Apoyo o Jefaturas Agrarias con facultades de supervisión y visto bueno (VoBo) a solicitudes de salida.',
     scopeRule:
-      'El alcance de aprobación de papeletas y supervisión de asistencia se delimita automáticamente a los colaboradores pertenecientes a su Dirección, Órgano de Apoyo, Agencia Agraria u Oficina asignada.',
+      'El alcance de aprobación de papeletas y supervisión de asistencia se delimita automáticamente a los colaboradores de su Área u Oficina asignada.',
     permissions: [
-      'Dar Visto Bueno (VoBo) a papeletas de salida de su ámbito de responsabilidad',
-      'Supervisar marcaciones, puntualidad y tardanzas de su equipo',
+      'Dar Visto Bueno (VoBo) a papeletas de salida de su equipo directo',
+      'Supervisar marcaciones, puntualidad y tardanzas de su área',
       'Consultar solicitudes de descanso vacacional de sus dependientes',
       'Todas las funciones base del perfil Trabajador',
+    ],
+  },
+  {
+    role: 'DIRECTOR_DEPENDENCIA',
+    label: 'Director de Dependencia',
+    badge: 'Director Dep.',
+    isDefault: false,
+    isSpecial: true,
+    color: 'bg-purple-500/20 text-purple-300 border-purple-500/40',
+    accentColor: 'text-purple-400',
+    description:
+      'Autoridad ejecutiva de Sede Central, Dirección Regional o Agencia Agraria con supervisión y aprobaciones sobre su dependencia.',
+    permissions: [
+      'Supervisión gerencial de asistencia y operatividad en su dependencia',
+      'Visto bueno de papeletas, comisiones oficiales y encargaturas',
+      'Acceso a reportes ejecutivos e indicadores de cumplimiento de su sede',
+    ],
+  },
+  {
+    role: 'RRHH',
+    label: 'Especialista de Recursos Humanos (RRHH)',
+    badge: 'RRHH',
+    isDefault: false,
+    isSpecial: true,
+    color: 'bg-sky-500/20 text-sky-300 border-sky-500/40',
+    accentColor: 'text-sky-400',
+    description:
+      'Especialista de talento humano con facultades de gestión de personal, organización, horarios, papeletas, vacaciones y reportes.',
+    permissions: [
+      'Gestión de personal, legajos, dependencias, áreas y cargos',
+      'Revisión y tramitación de papeletas de salida y vacaciones',
+      'Configuración de turnos, horarios y emisión de reportes de asistencia',
     ],
   },
   {
@@ -127,45 +160,12 @@ export const SYSTEM_ROLES_CATALOG: SystemRoleDef[] = [
     color: 'bg-blue-500/20 text-blue-300 border-blue-500/40',
     accentColor: 'text-blue-400',
     description:
-      'Autoridad en talento humano para la aprobación final institucional de salidas, administración de vacaciones y consolidación de nómina.',
+      'Máxima autoridad en talento humano para la aprobación final institucional de salidas, administración de vacaciones y consolidación de nómina.',
     permissions: [
       'Autorización final institucional de papeletas de salida para garita',
       'Aprobación, asignación y programación de vacaciones de toda la DRAC',
       'Justificación formal de tardanzas, incidencias y olvidos de marcación',
       'Emisión de reportes ejecutivos consolidados para planilla',
-    ],
-  },
-  {
-    role: 'VIGILANCIA',
-    label: 'Seguridad / Vigilancia (Garita)',
-    badge: 'Seguridad / Vigilancia',
-    isDefault: false,
-    isSpecial: true,
-    color: 'bg-purple-500/20 text-purple-300 border-purple-500/40',
-    accentColor: 'text-purple-400',
-    description:
-      'Personal de garita y portería autorizado para la fiscalización física y sellado en tiempo real de salidas y retornos institucionales.',
-    permissions: [
-      'Visualizar papeletas de salida con autorización vigente del día',
-      'Registrar y sellar la Hora Real de Salida del personal en puerta',
-      'Registrar y sellar la Hora Real de Retorno a la sede',
-      'Monitoreo en vivo de trabajadores fuera de las instalaciones DRAC',
-    ],
-  },
-  {
-    role: 'DIRECTOR_GENERAL',
-    label: 'Director General',
-    badge: 'Director General',
-    isDefault: false,
-    isSpecial: true,
-    color: 'bg-emerald-500/20 text-emerald-300 border-emerald-500/40',
-    accentColor: 'text-emerald-400',
-    description:
-      'Máxima autoridad ejecutiva institucional de la Dirección Regional de Agricultura Cajamarca con supervisión macro.',
-    permissions: [
-      'Supervisión gerencial institucional global de asistencia y operatividad',
-      'Acceso a reportes gerenciales e indicadores de cumplimiento por sede',
-      'Emisión de directivas y visto bueno de comisiones oficiales de alto nivel',
     ],
   },
   {
@@ -186,20 +186,52 @@ export const SYSTEM_ROLES_CATALOG: SystemRoleDef[] = [
     ],
   },
   {
-    role: 'ADMIN_GENERAL',
-    label: 'Administrador General',
-    badge: 'Admin General',
+    role: 'VIGILANCIA',
+    label: 'Seguridad / Vigilancia (Garita)',
+    badge: 'Vigilancia',
+    isDefault: false,
+    isSpecial: true,
+    color: 'bg-emerald-500/20 text-emerald-300 border-emerald-500/40',
+    accentColor: 'text-emerald-400',
+    description:
+      'Personal de garita y portería autorizado para la fiscalización física y sellado en tiempo real de salidas y retornos institucionales.',
+    permissions: [
+      'Visualizar papeletas de salida con autorización vigente del día',
+      'Registrar y sellar la Hora Real de Salida del personal en puerta',
+      'Registrar y sellar la Hora Real de Retorno a la sede',
+      'Monitoreo en vivo de trabajadores fuera de las instalaciones DRAC',
+    ],
+  },
+  {
+    role: 'ADMINISTRADOR_SISTEMA',
+    label: 'Administrador del Sistema',
+    badge: 'Admin Sistema',
+    isDefault: false,
+    isSpecial: true,
+    color: 'bg-violet-500/20 text-violet-300 border-violet-500/40',
+    accentColor: 'text-violet-400',
+    description:
+      'Administrador técnico de plataforma responsable de configuración operativa, biométricos ZKTeco, usuarios, roles y parámetros.',
+    permissions: [
+      'Administración técnica de cuentas, perfiles y permisos RBAC',
+      'Configuración de dispositivos biométricos ZKTeco y colectores locales',
+      'Configuración de estructura orgánica, turnos y auditoría técnica',
+    ],
+  },
+  {
+    role: 'SUPER_ADMIN',
+    label: 'Super Administrador',
+    badge: 'Super Admin',
     isDefault: false,
     isSpecial: true,
     color: 'bg-rose-500/20 text-rose-300 border-rose-500/40',
     accentColor: 'text-rose-400',
     description:
-      'Superadministrador técnico del sistema con privilegios de configuración global, asignación de perfiles y auditoría de seguridad.',
+      'Máxima autoridad técnica del sistema con control total de configuración, seguridad, colectores biométricos, respaldos y auditoría forense.',
     permissions: [
-      'Registro de trabajadores y asignación de perfiles y cuentas de acceso',
-      'Configuración de estructura orgánica (Dependencias, Órganos, Áreas, Cargos)',
-      'Configuración de turnos, jornadas y ventanas de marcación biométrica',
-      'Auditoría forense completa de logs, seguridad y trazabilidad de cambios',
+      'Gobernanza integral de usuarios, roles y políticas de seguridad',
+      'Gestión de tokens de colectores Electron y sincronización central PostgreSQL',
+      'Configuración completa institucional, turnos y auditoría forense',
     ],
   },
 ];
@@ -269,7 +301,7 @@ export const EmployeeFormModal: React.FC<EmployeeFormModalProps> = ({
   // Cuenta de Acceso
   const [empHasAccess, setEmpHasAccess] = useState(true);
   const [empUsername, setEmpUsername] = useState('');
-  const [empInitialPassword, setEmpInitialPassword] = useState('123456');
+  const [empInitialPassword, setEmpInitialPassword] = useState('');
   const [showInitialPassword, setShowInitialPassword] = useState(false);
   const [empAccountStatus, setEmpAccountStatus] = useState<'ACTIVE' | 'INACTIVE'>('ACTIVE');
   const [empAuthMethod, setEmpAuthMethod] = useState<'PASSWORD' | 'BIOMETRIC' | 'INSTITUTIONAL'>('PASSWORD');
@@ -320,7 +352,9 @@ export const EmployeeFormModal: React.FC<EmployeeFormModalProps> = ({
       setEmpRole(editingEmp.role || 'TRABAJADOR');
       const existingRoles = getEmployeeAssignedRoles(editingEmp);
       setEmpAssignedRoles(existingRoles);
-      setEmpIsJefeDirector(Boolean(editingEmp.is_jefe_director || existingRoles.includes('JEFE')));
+      setEmpIsJefeDirector(
+        Boolean(editingEmp.is_jefe_director || existingRoles.some((r) => isBossOrDirectorRole(r)))
+      );
       setEmpAccountStatus(editingEmp.account_status || (editingEmp.active ? 'ACTIVE' : 'INACTIVE'));
       setEmpAuthMethod(editingEmp.auth_method || 'PASSWORD');
       setEmpRoleChangeReason('');
@@ -355,7 +389,7 @@ export const EmployeeFormModal: React.FC<EmployeeFormModalProps> = ({
       setEmpZkTecoPin(biometricPrefill?.deviceUser?.pin ? String(biometricPrefill.deviceUser.pin).trim() : '');
       setEmpHasAccess(true);
       setEmpUsername('');
-      setEmpInitialPassword('123456');
+      setEmpInitialPassword('');
       setShowInitialPassword(false);
       setEmpRole('TRABAJADOR');
       setEmpAccountStatus('ACTIVE');
@@ -567,17 +601,22 @@ export const EmployeeFormModal: React.FC<EmployeeFormModalProps> = ({
         : ['TRABAJADOR', ...empAssignedRoles];
 
       let finalPrimaryRole: RoleType = 'TRABAJADOR';
-      if (finalAssignedRoles.includes('ADMIN_GENERAL')) finalPrimaryRole = 'ADMIN_GENERAL';
-      else if (finalAssignedRoles.includes('DIRECTOR_GENERAL')) finalPrimaryRole = 'DIRECTOR_GENERAL';
-      else if (finalAssignedRoles.includes('JEFE_RRHH') || finalAssignedRoles.includes('HR_ADMIN'))
-        finalPrimaryRole = 'JEFE_RRHH';
-      else if (finalAssignedRoles.includes('JEFE') || finalAssignedRoles.includes('SUPERVISOR'))
-        finalPrimaryRole = 'JEFE';
-      else if (finalAssignedRoles.includes('CONTROL_ASISTENCIA')) finalPrimaryRole = 'CONTROL_ASISTENCIA';
-      else if (finalAssignedRoles.includes('VIGILANCIA') || finalAssignedRoles.includes('SECURITY_GUARD'))
-        finalPrimaryRole = 'VIGILANCIA';
+      if (finalAssignedRoles.includes('SUPER_ADMIN')) finalPrimaryRole = 'SUPER_ADMIN';
+      else if (finalAssignedRoles.includes('ADMINISTRADOR_SISTEMA'))
+        finalPrimaryRole = 'ADMINISTRADOR_SISTEMA';
+      else if (finalAssignedRoles.includes('JEFE_RRHH')) finalPrimaryRole = 'JEFE_RRHH';
+      else if (finalAssignedRoles.includes('RRHH')) finalPrimaryRole = 'RRHH';
+      else if (finalAssignedRoles.includes('DIRECTOR_DEPENDENCIA'))
+        finalPrimaryRole = 'DIRECTOR_DEPENDENCIA';
+      else if (finalAssignedRoles.includes('JEFE_AREA')) finalPrimaryRole = 'JEFE_AREA';
+      else if (finalAssignedRoles.includes('CONTROL_ASISTENCIA'))
+        finalPrimaryRole = 'CONTROL_ASISTENCIA';
+      else if (finalAssignedRoles.includes('VIGILANCIA')) finalPrimaryRole = 'VIGILANCIA';
 
-      const isDesignatedJefe = empIsJefeDirector || finalAssignedRoles.includes('JEFE');
+      const isDesignatedJefe =
+        empIsJefeDirector ||
+        finalAssignedRoles.includes('JEFE_AREA') ||
+        finalAssignedRoles.includes('DIRECTOR_DEPENDENCIA');
 
       if (editingEmp) {
         const roleChanged =
@@ -598,7 +637,7 @@ export const EmployeeFormModal: React.FC<EmployeeFormModalProps> = ({
               : 'INACTIVE',
             new_status: finalAccountStatus,
             changed_at: new Date().toISOString(),
-            changed_by: activeRole === 'HR_ADMIN' ? 'Jefe de Recursos Humanos' : 'Administrador General',
+            changed_by: getRoleLabel(activeRole),
             reason:
               empRoleChangeReason.trim() ||
               (roleChanged
@@ -677,8 +716,7 @@ export const EmployeeFormModal: React.FC<EmployeeFormModalProps> = ({
                 previous_status: 'ACTIVE',
                 new_status: finalAccountStatus,
                 changed_at: new Date().toISOString(),
-                changed_by:
-                  activeRole === 'HR_ADMIN' ? 'Jefe de Recursos Humanos' : 'Administrador General',
+                changed_by: getRoleLabel(activeRole),
                 reason: `Registro inicial de trabajador DRAC${
                   biometricPrefill ? ` desde usuario reloj PIN ${biometricPrefill.deviceUser.pin}` : ''
                 }. Usuario asignado: @${finalUsername}. Perfiles: ${finalAssignedRoles.join(' + ')}`,
@@ -686,8 +724,20 @@ export const EmployeeFormModal: React.FC<EmployeeFormModalProps> = ({
             ]
           : [];
 
-        const initialPasswordToUse = empInitialPassword.trim() || '123456';
-        const { hash: initialHash, salt: initialSalt } = await hashPassword(initialPasswordToUse);
+        const trimmedInitialPassword = empInitialPassword.trim();
+        if (empHasAccess && !trimmedInitialPassword) {
+          setIsSubmitting(false);
+          showError(
+            'Debe asignar explícitamente una contraseña temporal inicial para los servidores con acceso al sistema (no se permiten contraseñas por defecto).'
+          );
+          return;
+        }
+        const hashedInitial =
+          empHasAccess && trimmedInitialPassword
+            ? await hashPassword(trimmedInitialPassword)
+            : { hash: undefined, salt: undefined };
+        const initialHash = hashedInitial.hash;
+        const initialSalt = hashedInitial.salt;
 
         const newEmpPayload: Omit<Employee, 'id'> = {
           codigo_trabajador: generatedCode,
@@ -1410,7 +1460,7 @@ export const EmployeeFormModal: React.FC<EmployeeFormModalProps> = ({
                       <div className="relative">
                         <input
                           type={showInitialPassword ? 'text' : 'password'}
-                          placeholder="Ej: 123456"
+                          placeholder="Ingrese contraseña temporal segura"
                           value={empInitialPassword}
                           onChange={(e) => setEmpInitialPassword(e.target.value)}
                           className="w-full bg-[#090A0D] border border-slate-800 rounded-lg pl-3 pr-8 py-2 text-xs text-white font-mono focus:outline-none focus:border-indigo-500"
@@ -1429,7 +1479,7 @@ export const EmployeeFormModal: React.FC<EmployeeFormModalProps> = ({
                       </div>
                     )}
                     <span className="text-[9px] text-slate-400 mt-0.5 block">
-                      {editingEmp ? 'Hash SHA-256 institucional' : 'Definición libre sin restricciones'}
+                      {editingEmp ? 'Hash scrypt institucional' : 'Obligatoria para cuentas activas (sin clave por defecto)'}
                     </span>
                   </div>
 
@@ -1521,10 +1571,10 @@ export const EmployeeFormModal: React.FC<EmployeeFormModalProps> = ({
                     const toggleRole = (roleToToggle: RoleType) => {
                       if (roleToToggle === 'TRABAJADOR') return;
 
-                      if (roleToToggle === 'JEFE') {
-                        if (!isOrganicJefeEligible && !empAssignedRoles.includes('JEFE')) {
+                      if (roleToToggle === 'JEFE_AREA') {
+                        if (!isOrganicJefeEligible && !empAssignedRoles.includes('JEFE_AREA')) {
                           showError(
-                            `Restricción Institucional: El perfil "Jefe Inmediato" requiere Dirección, Órganos de Apoyo, Jefatura de Agencia u Oficina Agraria. La unidad seleccionada (${
+                            `Restricción Institucional: El perfil "Jefe de Área / Unidad" requiere Dirección, Órganos de Apoyo, Jefatura de Agencia u Oficina Agraria. La unidad seleccionada (${
                               selectedDir?.name || selectedArea?.name || 'No especificada'
                             }) tiene clasificación: ${
                               organoType || 'Sin Clasificación Válida'
@@ -1537,11 +1587,17 @@ export const EmployeeFormModal: React.FC<EmployeeFormModalProps> = ({
                       if (empAssignedRoles.includes(roleToToggle)) {
                         const updated = empAssignedRoles.filter((r) => r !== roleToToggle);
                         setEmpAssignedRoles(updated.length > 0 ? updated : ['TRABAJADOR']);
-                        if (roleToToggle === 'JEFE') setEmpIsJefeDirector(false);
+                        if (roleToToggle === 'JEFE_AREA' || roleToToggle === 'DIRECTOR_DEPENDENCIA') {
+                          setEmpIsJefeDirector(
+                            updated.includes('JEFE_AREA') || updated.includes('DIRECTOR_DEPENDENCIA')
+                          );
+                        }
                       } else {
                         const updated = [...empAssignedRoles, roleToToggle];
                         setEmpAssignedRoles(updated);
-                        if (roleToToggle === 'JEFE') setEmpIsJefeDirector(true);
+                        if (roleToToggle === 'JEFE_AREA' || roleToToggle === 'DIRECTOR_DEPENDENCIA') {
+                          setEmpIsJefeDirector(true);
+                        }
                       }
                     };
 
@@ -1552,9 +1608,9 @@ export const EmployeeFormModal: React.FC<EmployeeFormModalProps> = ({
                         </div>
 
                         <div
-                          onClick={() => toggleRole('JEFE')}
+                          onClick={() => toggleRole('JEFE_AREA')}
                           className={`p-3 rounded-xl border transition-all cursor-pointer ${
-                            empAssignedRoles.includes('JEFE')
+                            empAssignedRoles.includes('JEFE_AREA')
                               ? 'bg-amber-950/30 border-amber-500/50 shadow-sm'
                               : 'bg-[#090A0D] border-slate-800 hover:border-slate-700'
                           }`}
@@ -1562,7 +1618,7 @@ export const EmployeeFormModal: React.FC<EmployeeFormModalProps> = ({
                           <div className="flex items-start gap-2.5">
                             <input
                               type="checkbox"
-                              checked={empAssignedRoles.includes('JEFE')}
+                              checked={empAssignedRoles.includes('JEFE_AREA')}
                               onChange={() => {}}
                               className="mt-1 w-4 h-4 rounded border-slate-700 text-amber-500 focus:ring-0 cursor-pointer"
                             />
@@ -1570,10 +1626,10 @@ export const EmployeeFormModal: React.FC<EmployeeFormModalProps> = ({
                               <div className="flex items-center gap-2">
                                 <span className="px-2 py-0.5 text-[10px] font-bold rounded bg-amber-500/20 text-amber-300 border border-amber-500/40 flex items-center gap-1">
                                   <Crown className="w-2.5 h-2.5" />
-                                  <span>JEFE INMEDIATO</span>
+                                  <span>JEFE DE ÁREA</span>
                                 </span>
                                 <span className="text-xs font-bold text-white">
-                                  Responsable Titular de Unidad Orgánica
+                                  Responsable Titular de Área / Unidad Orgánica
                                 </span>
                               </div>
                               <p className="text-[10px] text-slate-300 mt-1 leading-relaxed">
@@ -1594,9 +1650,73 @@ export const EmployeeFormModal: React.FC<EmployeeFormModalProps> = ({
                         </div>
 
                         <div
-                          onClick={() => toggleRole('HR_ADMIN')}
+                          onClick={() => toggleRole('DIRECTOR_DEPENDENCIA')}
                           className={`p-3 rounded-xl border transition-all cursor-pointer ${
-                            empAssignedRoles.includes('HR_ADMIN') || empAssignedRoles.includes('JEFE_RRHH')
+                            empAssignedRoles.includes('DIRECTOR_DEPENDENCIA')
+                              ? 'bg-purple-950/30 border-purple-500/50 shadow-sm'
+                              : 'bg-[#090A0D] border-slate-800 hover:border-slate-700'
+                          }`}
+                        >
+                          <div className="flex items-start gap-2.5">
+                            <input
+                              type="checkbox"
+                              checked={empAssignedRoles.includes('DIRECTOR_DEPENDENCIA')}
+                              onChange={() => {}}
+                              className="mt-1 w-4 h-4 rounded border-slate-700 text-purple-500 focus:ring-0 cursor-pointer"
+                            />
+                            <div>
+                              <div className="flex items-center gap-2">
+                                <span className="px-2 py-0.5 text-[10px] font-bold rounded bg-purple-500/20 text-purple-300 border border-purple-500/40 flex items-center gap-1">
+                                  <Crown className="w-2.5 h-2.5" />
+                                  <span>DIRECTOR DE DEPENDENCIA</span>
+                                </span>
+                                <span className="text-xs font-bold text-white">
+                                  Director de Sede o Agencia Agraria DRAC
+                                </span>
+                              </div>
+                              <p className="text-[10px] text-slate-300 mt-1 leading-relaxed">
+                                Supervisión gerencial, reportes ejecutivos y autorización de comisiones oficiales en su dependencia.
+                              </p>
+                            </div>
+                          </div>
+                        </div>
+
+                        <div
+                          onClick={() => toggleRole('RRHH')}
+                          className={`p-3 rounded-xl border transition-all cursor-pointer ${
+                            empAssignedRoles.includes('RRHH')
+                              ? 'bg-sky-950/30 border-sky-500/50 shadow-sm'
+                              : 'bg-[#090A0D] border-slate-800 hover:border-slate-700'
+                          }`}
+                        >
+                          <div className="flex items-start gap-2.5">
+                            <input
+                              type="checkbox"
+                              checked={empAssignedRoles.includes('RRHH')}
+                              onChange={() => {}}
+                              className="mt-1 w-4 h-4 rounded border-slate-700 text-sky-500 focus:ring-0 cursor-pointer"
+                            />
+                            <div>
+                              <div className="flex items-center gap-2">
+                                <span className="px-2 py-0.5 text-[10px] font-bold rounded bg-sky-500/20 text-sky-300 border border-sky-500/40 flex items-center gap-1">
+                                  <ShieldCheck className="w-2.5 h-2.5" />
+                                  <span>ESPECIALISTA RRHH</span>
+                                </span>
+                                <span className="text-xs font-bold text-white">
+                                  Gestión Operativa de Personal &amp; Legajos
+                                </span>
+                              </div>
+                              <p className="text-[10px] text-slate-300 mt-1 leading-relaxed">
+                                Administración de trabajadores, estructura orgánica, turnos, papeletas y vacaciones.
+                              </p>
+                            </div>
+                          </div>
+                        </div>
+
+                        <div
+                          onClick={() => toggleRole('JEFE_RRHH')}
+                          className={`p-3 rounded-xl border transition-all cursor-pointer ${
+                            empAssignedRoles.includes('JEFE_RRHH')
                               ? 'bg-blue-950/30 border-blue-500/50 shadow-sm'
                               : 'bg-[#090A0D] border-slate-800 hover:border-slate-700'
                           }`}
@@ -1604,9 +1724,7 @@ export const EmployeeFormModal: React.FC<EmployeeFormModalProps> = ({
                           <div className="flex items-start gap-2.5">
                             <input
                               type="checkbox"
-                              checked={
-                                empAssignedRoles.includes('HR_ADMIN') || empAssignedRoles.includes('JEFE_RRHH')
-                              }
+                              checked={empAssignedRoles.includes('JEFE_RRHH')}
                               onChange={() => {}}
                               className="mt-1 w-4 h-4 rounded border-slate-700 text-blue-500 focus:ring-0 cursor-pointer"
                             />
@@ -1617,43 +1735,11 @@ export const EmployeeFormModal: React.FC<EmployeeFormModalProps> = ({
                                   <span>JEFE DE RECURSOS HUMANOS</span>
                                 </span>
                                 <span className="text-xs font-bold text-white">
-                                  Autorización Institucional &amp; Gestión de Personal DRAC
+                                  Autorización Institucional &amp; Planilla DRAC
                                 </span>
                               </div>
                               <p className="text-[10px] text-slate-300 mt-1 leading-relaxed">
-                                Aprobación final de papeletas de salida hacia garita, gestión de vacaciones de toda la DRAC, justificación formal de tardanzas y reportes de planilla.
-                              </p>
-                            </div>
-                          </div>
-                        </div>
-
-                        <div
-                          onClick={() => toggleRole('DIRECTOR_GENERAL')}
-                          className={`p-3 rounded-xl border transition-all cursor-pointer ${
-                            empAssignedRoles.includes('DIRECTOR_GENERAL')
-                              ? 'bg-emerald-950/30 border-emerald-500/50 shadow-sm'
-                              : 'bg-[#090A0D] border-slate-800 hover:border-slate-700'
-                          }`}
-                        >
-                          <div className="flex items-start gap-2.5">
-                            <input
-                              type="checkbox"
-                              checked={empAssignedRoles.includes('DIRECTOR_GENERAL')}
-                              onChange={() => {}}
-                              className="mt-1 w-4 h-4 rounded border-slate-700 text-emerald-500 focus:ring-0 cursor-pointer"
-                            />
-                            <div>
-                              <div className="flex items-center gap-2">
-                                <span className="px-2 py-0.5 text-[10px] font-bold rounded bg-emerald-500/20 text-emerald-300 border border-emerald-500/40 flex items-center gap-1">
-                                  <Crown className="w-2.5 h-2.5" />
-                                  <span>DIRECTOR GENERAL</span>
-                                </span>
-                                <span className="text-xs font-bold text-white">
-                                  Director Regional de Agricultura Cajamarca
-                                </span>
-                              </div>
-                              <p className="text-[10px] text-slate-300 mt-1 leading-relaxed">
-                                Máxima autoridad ejecutiva institucional con supervisión macro, reportes gerenciales globales y autorización de comisiones oficiales.
+                                Aprobación final de papeletas de salida hacia garita, gestión de vacaciones de toda la DRAC y reportes de planilla.
                               </p>
                             </div>
                           </div>
@@ -1695,7 +1781,7 @@ export const EmployeeFormModal: React.FC<EmployeeFormModalProps> = ({
                           onClick={() => toggleRole('VIGILANCIA')}
                           className={`p-3 rounded-xl border transition-all cursor-pointer ${
                             empAssignedRoles.includes('VIGILANCIA')
-                              ? 'bg-purple-950/30 border-purple-500/50 shadow-sm'
+                              ? 'bg-emerald-950/30 border-emerald-500/50 shadow-sm'
                               : 'bg-[#090A0D] border-slate-800 hover:border-slate-700'
                           }`}
                         >
@@ -1704,13 +1790,13 @@ export const EmployeeFormModal: React.FC<EmployeeFormModalProps> = ({
                               type="checkbox"
                               checked={empAssignedRoles.includes('VIGILANCIA')}
                               onChange={() => {}}
-                              className="mt-1 w-4 h-4 rounded border-slate-700 text-purple-500 focus:ring-0 cursor-pointer"
+                              className="mt-1 w-4 h-4 rounded border-slate-700 text-emerald-500 focus:ring-0 cursor-pointer"
                             />
                             <div>
                               <div className="flex items-center gap-2">
-                                <span className="px-2 py-0.5 text-[10px] font-bold rounded bg-purple-500/20 text-purple-300 border border-purple-500/40 flex items-center gap-1">
+                                <span className="px-2 py-0.5 text-[10px] font-bold rounded bg-emerald-500/20 text-emerald-300 border border-emerald-500/40 flex items-center gap-1">
                                   <Shield className="w-2.5 h-2.5" />
-                                  <span>SEGURIDAD / GARITA</span>
+                                  <span>VIGILANCIA / GARITA</span>
                                 </span>
                                 <span className="text-xs font-bold text-white">Control de Puerta &amp; Sellado Real</span>
                               </div>
@@ -1722,9 +1808,39 @@ export const EmployeeFormModal: React.FC<EmployeeFormModalProps> = ({
                         </div>
 
                         <div
-                          onClick={() => toggleRole('ADMIN_GENERAL')}
+                          onClick={() => toggleRole('ADMINISTRADOR_SISTEMA')}
                           className={`p-3 rounded-xl border transition-all cursor-pointer ${
-                            empAssignedRoles.includes('ADMIN_GENERAL')
+                            empAssignedRoles.includes('ADMINISTRADOR_SISTEMA')
+                              ? 'bg-violet-950/30 border-violet-500/50 shadow-sm'
+                              : 'bg-[#090A0D] border-slate-800 hover:border-slate-700'
+                          }`}
+                        >
+                          <div className="flex items-start gap-2.5">
+                            <input
+                              type="checkbox"
+                              checked={empAssignedRoles.includes('ADMINISTRADOR_SISTEMA')}
+                              onChange={() => {}}
+                              className="mt-1 w-4 h-4 rounded border-slate-700 text-violet-500 focus:ring-0 cursor-pointer"
+                            />
+                            <div>
+                              <div className="flex items-center gap-2">
+                                <span className="px-2 py-0.5 text-[10px] font-bold rounded bg-violet-500/20 text-violet-300 border border-violet-500/40 flex items-center gap-1">
+                                  <ShieldCheck className="w-2.5 h-2.5" />
+                                  <span>ADMINISTRADOR DEL SISTEMA</span>
+                                </span>
+                                <span className="text-xs font-bold text-white">Administración Técnica &amp; Soporte</span>
+                              </div>
+                              <p className="text-[10px] text-slate-300 mt-1 leading-relaxed">
+                                Gestión de usuarios, permisos, dispositivos biométricos ZKTeco y parámetros institucionales.
+                              </p>
+                            </div>
+                          </div>
+                        </div>
+
+                        <div
+                          onClick={() => toggleRole('SUPER_ADMIN')}
+                          className={`p-3 rounded-xl border transition-all cursor-pointer ${
+                            empAssignedRoles.includes('SUPER_ADMIN')
                               ? 'bg-rose-950/30 border-rose-500/50 shadow-sm'
                               : 'bg-[#090A0D] border-slate-800 hover:border-slate-700'
                           }`}
@@ -1732,7 +1848,7 @@ export const EmployeeFormModal: React.FC<EmployeeFormModalProps> = ({
                           <div className="flex items-start gap-2.5">
                             <input
                               type="checkbox"
-                              checked={empAssignedRoles.includes('ADMIN_GENERAL')}
+                              checked={empAssignedRoles.includes('SUPER_ADMIN')}
                               onChange={() => {}}
                               className="mt-1 w-4 h-4 rounded border-slate-700 text-rose-500 focus:ring-0 cursor-pointer"
                             />
@@ -1740,12 +1856,12 @@ export const EmployeeFormModal: React.FC<EmployeeFormModalProps> = ({
                               <div className="flex items-center gap-2">
                                 <span className="px-2 py-0.5 text-[10px] font-bold rounded bg-rose-500/20 text-rose-300 border border-rose-500/40 flex items-center gap-1">
                                   <ShieldAlert className="w-2.5 h-2.5" />
-                                  <span>ADMINISTRADOR GENERAL</span>
+                                  <span>SUPER ADMINISTRADOR</span>
                                 </span>
-                                <span className="text-xs font-bold text-white">Superadministración Técnica DRAC</span>
+                                <span className="text-xs font-bold text-white">Gobernanza Global &amp; Seguridad</span>
                               </div>
                               <p className="text-[10px] text-slate-300 mt-1 leading-relaxed">
-                                Configuración integral de estructura orgánica, asignación de perfiles, bitácoras de auditoría de seguridad y administración global del sistema.
+                                Control integral de estructura orgánica, colectores biométricos, respaldos, seguridad y auditoría forense.
                               </p>
                             </div>
                           </div>

@@ -9,7 +9,7 @@ import {
   BioTimePublicConfig,
   BioTimeTestReport,
 } from '../../types';
-import { getApiUrl } from '../../utils/apiConfig';
+import { apiFetch } from '../../lib/apiClient';
 import {
   Activity,
   AlertCircle,
@@ -184,7 +184,7 @@ export const BioTimeProPanel: React.FC<BioTimeProPanelProps> = ({
         const cfg = (res as any)?.config ? (res as any).config : (res as BioTimePublicConfig);
         applyLoadedConfig(cfg);
       } else {
-        const res = await fetch(getApiUrl('/api/zkteco/biotime/config'));
+        const res = await apiFetch('/api/zkteco/biotime/config');
         const data = await res.json();
         if (data?.config) applyLoadedConfig(data.config);
       }
@@ -263,7 +263,7 @@ export const BioTimeProPanel: React.FC<BioTimeProPanelProps> = ({
       if (electronAPI?.isDesktop && typeof electronAPI.saveBioTimeConfig === 'function') {
         res = await electronAPI.saveBioTimeConfig(payload);
       } else {
-        const httpRes = await fetch(getApiUrl('/api/zkteco/biotime/config'), {
+        const httpRes = await apiFetch('/api/zkteco/biotime/config', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify(payload),
@@ -346,7 +346,7 @@ export const BioTimeProPanel: React.FC<BioTimeProPanelProps> = ({
           timeoutMs: 3000,
         });
       } else {
-        const res = await fetch(getApiUrl('/api/zkteco/biotime/detect-ports'), {
+        const res = await apiFetch('/api/zkteco/biotime/detect-ports', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({
@@ -396,7 +396,7 @@ export const BioTimeProPanel: React.FC<BioTimeProPanelProps> = ({
       if (electronAPI?.isDesktop && typeof electronAPI.testBioTimeConnection === 'function') {
         report = await electronAPI.testBioTimeConnection(payload);
       } else {
-        const res = await fetch(getApiUrl('/api/zkteco/biotime/test-connection'), {
+        const res = await apiFetch('/api/zkteco/biotime/test-connection', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify(payload),
@@ -438,7 +438,7 @@ export const BioTimeProPanel: React.FC<BioTimeProPanelProps> = ({
       if (electronAPI?.isDesktop && typeof electronAPI.queryBioTimeDevices === 'function') {
         data = await electronAPI.queryBioTimeDevices(payload);
       } else {
-        const res = await fetch(getApiUrl('/api/zkteco/biotime/devices'), {
+        const res = await apiFetch('/api/zkteco/biotime/devices', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify(payload),
@@ -499,7 +499,7 @@ export const BioTimeProPanel: React.FC<BioTimeProPanelProps> = ({
       if (electronAPI?.isDesktop && typeof electronAPI.downloadBioTimePunches === 'function') {
         data = await electronAPI.downloadBioTimePunches(payload);
         if (data?.success && Array.isArray(data.punches) && data.punches.length > 0) {
-          fetch(getApiUrl('/api/zkteco/ingest-punches'), {
+          apiFetch('/api/zkteco/ingest-punches', {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify({
@@ -510,7 +510,7 @@ export const BioTimeProPanel: React.FC<BioTimeProPanelProps> = ({
           }).catch(() => {});
         }
       } else {
-        const res = await fetch(getApiUrl('/api/zkteco/biotime/download-punches'), {
+        const res = await apiFetch('/api/zkteco/biotime/download-punches', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify(payload),
