@@ -796,7 +796,7 @@ export const BulkUploadModal: React.FC<BulkUploadModalProps> = ({
                             <td className="px-3 py-2 text-slate-400 text-[11px]">
                               {item.area_name || <span className="italic text-slate-600">Sin Asignar</span>}
                             </td>
-                            <td className="px-3 py-2 text-slate-300">{item.position || 'Servidor Público'}</td>
+                            <td className="px-3 py-2 text-slate-300">{item.position || ''}</td>
                             <td className="px-3 py-2 font-mono text-indigo-300 text-[11px]">
                               @{item.username || item.dni}
                             </td>

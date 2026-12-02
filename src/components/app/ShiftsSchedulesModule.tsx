@@ -127,10 +127,10 @@ export const ShiftsSchedulesModule: React.FC<ShiftsSchedulesModuleProps> = ({
     code: '',
     name: '',
     description: '',
-    start_time: '08:00',
-    end_time: '13:00',
-    window_entry_start: '07:00',
-    window_exit_limit: '13:30',
+    start_time: '',
+    end_time: '',
+    window_entry_start: '',
+    window_exit_limit: '',
     tolerance_minutes: 10,
     tolerance_exit_minutes: 0,
     is_overnight: false,
@@ -254,8 +254,8 @@ export const ShiftsSchedulesModule: React.FC<ShiftsSchedulesModuleProps> = ({
         description: turno.description || '',
         start_time: turno.start_time,
         end_time: turno.end_time,
-        window_entry_start: turno.window_entry_start || '07:00',
-        window_exit_limit: turno.window_exit_limit || '13:30',
+        window_entry_start: turno.window_entry_start || '',
+        window_exit_limit: turno.window_exit_limit || '',
         tolerance_minutes: turno.tolerance_minutes,
         tolerance_exit_minutes: turno.tolerance_exit_minutes || 0,
         is_overnight: turno.is_overnight,
@@ -268,10 +268,10 @@ export const ShiftsSchedulesModule: React.FC<ShiftsSchedulesModuleProps> = ({
         code: `T-0${nextCodeNum}`,
         name: '',
         description: '',
-        start_time: '08:00',
-        end_time: '13:00',
-        window_entry_start: '07:00',
-        window_exit_limit: '13:30',
+        start_time: '',
+        end_time: '',
+        window_entry_start: '',
+        window_exit_limit: '',
         tolerance_minutes: 10,
         tolerance_exit_minutes: 0,
         is_overnight: false,
@@ -439,7 +439,7 @@ export const ShiftsSchedulesModule: React.FC<ShiftsSchedulesModuleProps> = ({
         turno2_name: t2 ? `${t2.name} (${t2.start_time} - ${t2.end_time})` : undefined,
         working_days: horarioForm.working_days,
         active: horarioForm.active,
-        effective_start_date: editingHorario?.effective_start_date || '2026-01-01',
+        effective_start_date: editingHorario?.effective_start_date || null,
         effective_end_date: editingHorario?.effective_end_date || null,
         version: (editingHorario?.version || 1) + (editingHorario ? 1 : 0),
         total_hours: Math.round(hours * 10) / 10,
@@ -550,9 +550,9 @@ export const ShiftsSchedulesModule: React.FC<ShiftsSchedulesModuleProps> = ({
         employee_dni: emp ? emp.dni : (editingAsignacion?.employee_dni || '10000001'),
         employee_name: emp
           ? normalizePersonName(`${emp.first_name} ${emp.last_name}`)
-          : (editingAsignacion?.employee_name || 'Servidor DRAC'),
-        employee_cargo: normalizeInstitutionalName(emp?.position || editingAsignacion?.employee_cargo || 'Servidor DRAC'),
-        dependencia_name: normalizeInstitutionalName(emp?.dependencia_name || editingAsignacion?.dependencia_name || 'Sede Central - DRAC Cajamarca'),
+          : (editingAsignacion?.employee_name || ''),
+        employee_cargo: normalizeInstitutionalName(emp?.position || editingAsignacion?.employee_cargo || ''),
+        dependencia_name: normalizeInstitutionalName(emp?.dependencia_name || editingAsignacion?.dependencia_name || ''),
         area_name: normalizeInstitutionalName(emp?.area_name || editingAsignacion?.area_name || 'General'),
         horario_id: asignacionForm.horario_id,
         horario_name: normalizeInstitutionalName(hor ? hor.name : (editingAsignacion?.horario_name || 'Horario Institucional')),
@@ -561,7 +561,7 @@ export const ShiftsSchedulesModule: React.FC<ShiftsSchedulesModuleProps> = ({
         fecha_fin: asignacionForm.tipo_asignacion === 'TEMPORAL' ? asignacionForm.fecha_fin : null,
         tipo_asignacion: asignacionForm.tipo_asignacion,
         motivo: normalizeText(asignacionForm.motivo.trim() || (asignacionForm.tipo_asignacion === 'TEMPORAL' ? 'Asignación temporal por servicio' : 'Horario regular')),
-        documento_sustento: normalizeText(asignacionForm.documento_sustento.trim() || 'Memorando Institucional'),
+        documento_sustento: normalizeText(asignacionForm.documento_sustento.trim() || ''),
         activo: asignacionForm.activo,
         created_at: editingAsignacion?.created_at || new Date().toISOString(),
         updated_at: new Date().toISOString(),
@@ -949,7 +949,7 @@ export const ShiftsSchedulesModule: React.FC<ShiftsSchedulesModuleProps> = ({
 
                     <div className="p-2.5 bg-slate-900/40 border border-slate-800/80 rounded-lg text-[11px] font-mono text-slate-300 flex items-center justify-between">
                       <span className="text-slate-500">Ventana Biométrica:</span>
-                      <span>{turno.window_entry_start || '07:00'} - {turno.window_exit_limit || '17:30'}</span>
+                      <span>{turno.window_entry_start || 'según regla'} - {turno.window_exit_limit || 'según regla'}</span>
                     </div>
                   </div>
 

@@ -288,8 +288,8 @@ export const EmployeeFormModal: React.FC<EmployeeFormModalProps> = ({
   const [empSubareaId, setEmpSubareaId] = useState('');
   const [empCargoId, setEmpCargoId] = useState('');
   const [empCargoName, setEmpCargoName] = useState('');
-  const [empRegimen, setEmpRegimen] = useState<RegimenLaboral>('D. LEG. 276');
-  const [empCondicion, setEmpCondicion] = useState<CondicionLaboral>('NOMBRADO');
+  const [empRegimen, setEmpRegimen] = useState<RegimenLaboral>('' as RegimenLaboral);
+  const [empCondicion, setEmpCondicion] = useState<CondicionLaboral>('' as CondicionLaboral);
   const [empRole, setEmpRole] = useState<RoleType>('TRABAJADOR');
   const [empAssignedRoles, setEmpAssignedRoles] = useState<RoleType[]>(['TRABAJADOR']);
   const [empIsJefeDirector, setEmpIsJefeDirector] = useState(false);
@@ -332,8 +332,8 @@ export const EmployeeFormModal: React.FC<EmployeeFormModalProps> = ({
       setEmpSubareaId(editingEmp.subarea_id || '');
       setEmpCargoId(editingEmp.cargo_id || '');
       setEmpCargoName(editingEmp.position || '');
-      setEmpRegimen(editingEmp.regimen_laboral || 'D. LEG. 276');
-      setEmpCondicion(editingEmp.condicion_laboral || 'NOMBRADO');
+      setEmpRegimen((editingEmp.regimen_laboral || '') as RegimenLaboral);
+      setEmpCondicion((editingEmp.condicion_laboral || '') as CondicionLaboral);
       setEmpScheduleId(editingEmp.schedule_id || horarios[0]?.id || '');
       setEmpHireDate(editingEmp.hire_date || new Date().toISOString().split('T')[0]);
       setEmpActive(editingEmp.active !== false);
@@ -381,9 +381,9 @@ export const EmployeeFormModal: React.FC<EmployeeFormModalProps> = ({
       setEmpSubareaId('');
       setEmpCargoId('');
       setEmpCargoName('');
-      setEmpRegimen('D. LEG. 276');
-      setEmpCondicion('NOMBRADO');
-      setEmpScheduleId(horarios[0]?.id || '');
+      setEmpRegimen('' as RegimenLaboral);
+      setEmpCondicion('' as CondicionLaboral);
+      setEmpScheduleId(''); // sin horario preseleccionado: el usuario lo elige
       setEmpHireDate(new Date().toISOString().split('T')[0]);
       setEmpActive(true);
       setEmpZkTecoPin(biometricPrefill?.deviceUser?.pin ? String(biometricPrefill.deviceUser.pin).trim() : '');
@@ -669,7 +669,7 @@ export const EmployeeFormModal: React.FC<EmployeeFormModalProps> = ({
             area_name: selectedArea ? selectedArea.name : undefined,
             subarea_id: empSubareaId || undefined,
             subarea_name: selectedSubarea?.name,
-            position: empCargoName.trim() || selectedCargo?.name || 'Servidor Público',
+            position: empCargoName.trim() || selectedCargo?.name || '',
             cargo_id: empCargoId || undefined,
             regimen_laboral: empRegimen,
             condicion_laboral: empCondicion,
@@ -760,7 +760,7 @@ export const EmployeeFormModal: React.FC<EmployeeFormModalProps> = ({
           area_name: selectedArea ? selectedArea.name : undefined,
           subarea_id: empSubareaId || undefined,
           subarea_name: selectedSubarea?.name,
-          position: empCargoName.trim() || selectedCargo?.name || 'Servidor Público',
+          position: empCargoName.trim() || selectedCargo?.name || '',
           cargo_id: empCargoId || undefined,
           regimen_laboral: empRegimen,
           condicion_laboral: empCondicion,

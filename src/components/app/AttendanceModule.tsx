@@ -124,8 +124,8 @@ export const AttendanceModule: React.FC<AttendanceModuleProps> = ({
   const [btHost, setBtHost] = useState(() => {
     try {
       const s = JSON.parse(localStorage.getItem('drac_biotime_settings') || '{}');
-      return s.host || '192.168.1.29';
-    } catch { return '192.168.1.29'; }
+      return s.host || '';
+    } catch { return ''; }
   });
   const [btWebPort, setBtWebPort] = useState(() => {
     try {
@@ -423,7 +423,7 @@ export const AttendanceModule: React.FC<AttendanceModuleProps> = ({
     const fullRows = punches.map((p: any, idx: number) => {
       const code = String(p.employee_code || p.employee_dni || p.dni || p.pin || p.deviceUserId || '').trim();
       const ts = String(p.timestamp || p.recordTime || '').replace('T', ' ').substring(0, 19);
-      const sn = String(p.device_sn || p.serialNumber || deviceMeta?.serial || 'AEH2223460040').trim().toUpperCase();
+      const sn = String(p.device_sn || p.serialNumber || deviceMeta?.serial || '').trim().toUpperCase();
       const resolved = resolveEmployeeForDevicePin(employees, deviceUsersList, sn, code);
       const matchedEmp = resolved.employee;
       if (!matchedEmp) unidentified++;
@@ -765,7 +765,7 @@ export const AttendanceModule: React.FC<AttendanceModuleProps> = ({
     const normalizedWebPort = rawWp || 8088;
 
     const params = {
-      host: customCreds?.host || btHost || bioCfg?.db_host || '192.168.1.29',
+      host: customCreds?.host || btHost || bioCfg?.db_host || '',
       webPort: normalizedWebPort,
       dbPort: customCreds?.dbPort || btDbPort || bioCfg?.db_port || 7496,
       dbName: customCreds?.dbName || btDbName || bioCfg?.db_name || 'biotime',
@@ -773,7 +773,7 @@ export const AttendanceModule: React.FC<AttendanceModuleProps> = ({
       password: customCreds?.password ?? (btDbPassword || undefined),
       webUser: customCreds?.webUser ?? (btWebUser || undefined),
       webPassword: customCreds?.webPassword ?? (btWebPassword || undefined),
-      serial: activeDevice?.serial_number || 'AEH2223460040',
+      serial: activeDevice?.serial_number || '',
       deviceId: activeDevice?.id || 'dev-01',
       deviceIp: activeDevice?.ip_address || '',
       devicePort: activeDevice?.port || 7496,

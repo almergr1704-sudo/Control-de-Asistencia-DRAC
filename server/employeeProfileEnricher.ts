@@ -214,7 +214,7 @@ export function buildConsolidatedEmployeeProfile(options: {
       hire_date: emp.hire_date || null,
     },
     institucional: {
-      sede_dependencia: normalizeInstitutionalName(dep?.name || emp.dependencia_name || 'Sede Central'),
+      sede_dependencia: normalizeInstitutionalName(dep?.name || emp.dependencia_name || ''),
       dependencia_tipo: dep?.type || (String(emp.dependencia_name || '').toUpperCase().includes('AGENCIA') ? 'AGENCIA_AGRARIA' : 'SEDE_CENTRAL'),
       agencia_agraria:
         dep?.type === 'AGENCIA_AGRARIA' || String(emp.dependencia_name || '').toUpperCase().includes('AGENCIA')
@@ -223,9 +223,9 @@ export function buildConsolidatedEmployeeProfile(options: {
       direccion_organo: normalizeInstitutionalName(dir?.name || emp.direccion_organo_name || 'Sin Dirección Asignada'),
       area_oficina: normalizeInstitutionalName(area?.name || emp.area_name || 'Sin Área Asignada'),
       subarea: emp.subarea_name ? normalizeInstitutionalName(emp.subarea_name) : null,
-      cargo: normalizeInstitutionalName(cargo?.name || emp.position || emp.cargo || 'Servidor Público'),
-      regimen_laboral: emp.regimen_laboral || 'D.L. 276',
-      condicion_laboral: emp.condicion_laboral || 'NOMBRADO',
+      cargo: normalizeInstitutionalName(cargo?.name || emp.position || emp.cargo || ''),
+      regimen_laboral: emp.regimen_laboral || '',
+      condicion_laboral: emp.condicion_laboral || '',
       supervisor_name: emp.supervisor_name || null,
       horario_asignado: horario
         ? {

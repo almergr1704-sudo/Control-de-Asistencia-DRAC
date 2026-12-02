@@ -191,9 +191,9 @@ export const DeviceUsersSection: React.FC<DeviceUsersSectionProps> = ({
   const [btHost, setBtHost] = useState(() => {
     try {
       const s = JSON.parse(localStorage.getItem('drac_biotime_settings') || '{}');
-      return s.host || '192.168.1.29';
+      return s.host || '';
     } catch {
-      return '192.168.1.29';
+      return '';
     }
   });
   const [btWebPort, setBtWebPort] = useState(() => {
@@ -431,7 +431,7 @@ export const DeviceUsersSection: React.FC<DeviceUsersSectionProps> = ({
     saveBioTimePrefs();
 
     const btConfig = {
-      host: btHost.trim() || '192.168.1.29',
+      host: btHost.trim() || '',
       webPort: Number(btWebPort) || 8088,
       dbPort: Number(btDbPort) || 7496,
       dbName: 'biotime',
@@ -469,7 +469,7 @@ export const DeviceUsersSection: React.FC<DeviceUsersSectionProps> = ({
       let needsCreds = false;
 
       for (const dev of targets) {
-        const devSn = String(dev.serial_number || dev.id || 'AEH2223460040').trim().toUpperCase();
+        const devSn = String(dev.serial_number || dev.id || '').trim().toUpperCase();
         try {
           const res = await electronAPI.queryZkDeviceUsers({
             deviceId: dev.id,

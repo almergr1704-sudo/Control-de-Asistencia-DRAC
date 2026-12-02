@@ -90,8 +90,8 @@ export const DracZkAgentSection: React.FC<DracZkAgentSectionProps> = ({
   const [btHostInput, setBtHostInput] = useState(() => {
     try {
       const s = JSON.parse(localStorage.getItem('drac_biotime_settings') || '{}');
-      return s.host || '192.168.1.29';
-    } catch { return '192.168.1.29'; }
+      return s.host || '';
+    } catch { return ''; }
   });
   const [btWebPortInput, setBtWebPortInput] = useState(() => {
     try {
@@ -150,7 +150,7 @@ export const DracZkAgentSection: React.FC<DracZkAgentSectionProps> = ({
     } catch { saved = {}; }
     const rawWp = Number(btWebPortInput || saved.webPort || targetDev?.biotime_config?.web_port);
     return {
-      host: String(btHostInput || saved.host || targetDev?.biotime_config?.db_host || '192.168.1.29').trim(),
+      host: String(btHostInput || saved.host || targetDev?.biotime_config?.db_host || '').trim(),
       webPort: rawWp || 8088,
       dbPort: Number(btDbPortInput || saved.dbPort || targetDev?.biotime_config?.db_port || 7496),
       dbName: String(saved.dbName || targetDev?.biotime_config?.db_name || 'biotime'),
@@ -197,7 +197,7 @@ export const DracZkAgentSection: React.FC<DracZkAgentSectionProps> = ({
         body: JSON.stringify({
           filename: usbFileName || '1_attlog.dat',
           content: usbContent,
-          serial: targetDev?.serial_number || 'AEH2223460040',
+          serial: targetDev?.serial_number || '',
         }),
       });
       const data = await res.json();
@@ -208,7 +208,7 @@ export const DracZkAgentSection: React.FC<DracZkAgentSectionProps> = ({
           ip: targetDev?.ip_address || '192.168.1.198',
           port: targetDev?.port || 7496,
           model: targetDev?.model || 'ZKTeco G3',
-          serial: targetDev?.serial_number || 'AEH2223460040',
+          serial: targetDev?.serial_number || '',
           latency_ms: 1,
           users_in_clock: targetDev?.enrolled_user_count ?? 0,
           total_clock_punches: data.total_stored || data.total_parsed || 0,
@@ -320,7 +320,7 @@ export const DracZkAgentSection: React.FC<DracZkAgentSectionProps> = ({
             devPort,
             4000,
             targetDev?.model || 'ZKTeco G3',
-            targetDev?.serial_number || 'AEH2223460040',
+            targetDev?.serial_number || '',
             targetDev?.comm_key || 0
           );
           setCommandResult({
@@ -333,7 +333,7 @@ export const DracZkAgentSection: React.FC<DracZkAgentSectionProps> = ({
               ip: diag.ip || activeIp,
               port: diag.port || devPort,
               model: diag.model || targetDev?.model || 'ZKTeco G3',
-              serial: diag.serial || diag.serial_number || targetDev?.serial_number || 'AEH2223460040',
+              serial: diag.serial || diag.serial_number || targetDev?.serial_number || '',
               latency_ms: diag.latency_ms ?? 0,
               users_in_clock: diag.users_in_clock ?? diag.user_count ?? 0,
             },
@@ -348,7 +348,7 @@ export const DracZkAgentSection: React.FC<DracZkAgentSectionProps> = ({
             5000,
             targetDev?.comm_key || 0,
             targetDev?.model || 'ZKTeco G3',
-            targetDev?.serial_number || 'AEH2223460040'
+            targetDev?.serial_number || ''
           );
           setCommandResult({
             success: resPunches.success,
@@ -358,7 +358,7 @@ export const DracZkAgentSection: React.FC<DracZkAgentSectionProps> = ({
               ip: resPunches.ip || activeIp,
               port: resPunches.port || devPort,
               model: resPunches.model || targetDev?.model || 'ZKTeco G3',
-              serial: resPunches.serial || resPunches.serial_number || targetDev?.serial_number || 'AEH2223460040',
+              serial: resPunches.serial || resPunches.serial_number || targetDev?.serial_number || '',
               latency_ms: resPunches.latency_ms ?? 0,
               users_in_clock: resPunches.users_in_clock ?? 0,
             },
@@ -371,7 +371,7 @@ export const DracZkAgentSection: React.FC<DracZkAgentSectionProps> = ({
           persistBioTimeQuickSettings(btCfg);
           const bioRes = await electronAPI.syncBioTimePunches({
             ...btCfg,
-            serial: targetDev?.serial_number || 'AEH2223460040',
+            serial: targetDev?.serial_number || '',
             deviceId: targetDev?.id || 'dev-01',
             deviceIp: activeIp,
             devicePort: devPort,
@@ -390,7 +390,7 @@ export const DracZkAgentSection: React.FC<DracZkAgentSectionProps> = ({
               ip: btCfg.host,
               port: bioRes.inspection?.webPort || btCfg.webPort,
               model: bioRes.source === 'BIOTIME_API' ? 'BioTime PRO HTTP' : `BioTime PRO (:${bioRes.inspection?.webPort || btCfg.webPort})`,
-              serial: targetDev?.serial_number || 'AEH2223460040',
+              serial: targetDev?.serial_number || '',
               latency_ms: bioRes.inspection?.webReachable ? 12 : 0,
               users_in_clock: bioRes.new_count ?? bioRes.punches_count ?? targetDev?.enrolled_user_count ?? 0,
             },
@@ -418,7 +418,7 @@ export const DracZkAgentSection: React.FC<DracZkAgentSectionProps> = ({
           params: {
             ip: activeIp,
             port: devPort,
-            serial: targetDev?.serial_number || 'AEH2223460040',
+            serial: targetDev?.serial_number || '',
             model: targetDev?.model || 'ZKTeco G3',
             comm_key: targetDev?.comm_key || 0,
             ...(btCfg || {}),
@@ -436,7 +436,7 @@ export const DracZkAgentSection: React.FC<DracZkAgentSectionProps> = ({
               ip: activeIp,
               port: devPort,
               model: targetDev?.model || 'ZKTeco G3',
-              serial: targetDev?.serial_number || 'AEH2223460040',
+              serial: targetDev?.serial_number || '',
               latency_ms: 0,
               users_in_clock: 0,
               tcp_status: data?.status_code || 'UNKNOWN',
@@ -452,7 +452,7 @@ export const DracZkAgentSection: React.FC<DracZkAgentSectionProps> = ({
               ip: activeIp,
               port: devPort,
               model: targetDev?.model || 'ZKTeco G3',
-              serial: targetDev?.serial_number || 'AEH2223460040',
+              serial: targetDev?.serial_number || '',
               latency_ms: 0,
               users_in_clock: 0,
               total_clock_punches: punchCount,
@@ -473,10 +473,10 @@ export const DracZkAgentSection: React.FC<DracZkAgentSectionProps> = ({
             : 'El agente local no pudo completar la operación.'),
           details: errData.details || {
             isBioTime: command === 'SYNC_BIOTIME',
-            ip: command === 'SYNC_BIOTIME' ? (btCfg?.host || '192.168.1.29') : activeIp,
+            ip: command === 'SYNC_BIOTIME' ? (btCfg?.host || '') : activeIp,
             port: command === 'SYNC_BIOTIME' ? (btCfg?.webPort || 8088) : devPort,
             model: command === 'SYNC_BIOTIME' ? 'BioTime PRO HTTP' : (targetDev?.model || 'ZKTeco G3'),
-            serial: targetDev?.serial_number || 'AEH2223460040',
+            serial: targetDev?.serial_number || '',
             latency_ms: 0,
             users_in_clock: 0,
           },
@@ -490,7 +490,7 @@ export const DracZkAgentSection: React.FC<DracZkAgentSectionProps> = ({
           ip: activeIp,
           port: devPort,
           model: targetDev?.model || 'ZKTeco G3',
-          serial: targetDev?.serial_number || 'AEH2223460040',
+          serial: targetDev?.serial_number || '',
           latency_ms: 0,
           users_in_clock: 0,
         },
@@ -775,7 +775,7 @@ export const DracZkAgentSection: React.FC<DracZkAgentSectionProps> = ({
                       <div>
                         <span className="text-slate-500 block">Modelo / S/N:</span>
                         <span className="text-slate-200">
-                          {commandResult.details.model || devices[0]?.model || 'ZKTeco G3'} ({commandResult.details.serial || commandResult.details.serial_number || devices[0]?.serial_number || 'AEH2223460040'})
+                          {commandResult.details.model || devices[0]?.model || 'ZKTeco G3'} ({commandResult.details.serial || commandResult.details.serial_number || devices[0]?.serial_number || ''})
                         </span>
                       </div>
                       <div>

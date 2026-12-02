@@ -551,14 +551,18 @@ export function validateDireccionesOrganosExcel(
     // Resuelve Dependencia asociada
     let dep = existingDeps.find((d) => d.code.toUpperCase() === rawDepCode.toUpperCase());
     if (!dep) {
-      dep = existingDeps[0] || {
-        id: 'dep-sede-central',
-        code: 'SEDE-01',
-        name: 'Sede Central DRAC',
-        type: 'SEDE_CENTRAL',
-        active: true,
-        created_at: new Date().toISOString(),
-      };
+      dep = existingDeps[0];
+      if (!dep) {
+        // Sin dependencia inventada: el usuario debe registrar la dependencia antes de importar.
+        errors.push({
+          rowNumber: rowNum,
+          field: 'Dependencia',
+          value: '',
+          error: 'No hay dependencias registradas. Registre primero la dependencia en Organización.',
+          severity: 'ERROR',
+        });
+        return;
+      }
     }
 
     const isActive = normalizeStr(rawState) !== 'INACTIVO';
@@ -781,7 +785,7 @@ export function validateAreasExcel(
         tipo: isOficina ? 'OFICINA' : 'AREA',
         description: `${isOficina ? 'Oficina' : 'Área'} adscrita a ${parentDir.name}`,
         dependencia_id: parentDir.dependencia_id || existingDeps[0]?.id || '',
-        dependencia_name: parentDir.dependencia_name || existingDeps[0]?.name || 'Sede Central DRAC',
+        dependencia_name: parentDir.dependencia_name || existingDeps[0]?.name || '',
         direccion_organo_id: parentDir.id,
         direccion_organo_name: parentDir.name,
         unidad_superior_id: parentDir.id,
@@ -897,13 +901,12 @@ export function validateTrabajadoresExcel(
       row['Cargo Institucional'] ||
       row['Cargo'] ||
       row['CARGO'] ||
-      row['position'] ||
-      'Servidor Público'
+      row['position'] || ''
     ).trim();
     const rawSexo = String(row['Sexo'] || row['SEXO'] || 'M').trim();
     const rawBirthDate = parseExcelDate(row['Fecha de Nacimiento'] || row['F_Nacimiento'] || row['birth_date']);
     const rawHireDate = parseExcelDate(row['Fecha de Ingreso'] || row['F_Ingreso'] || row['hire_date']) || new Date().toISOString().substring(0, 10);
-    const rawVinculo = String(row['Tipo de vínculo'] || row['Regimen'] || row['REGIMEN'] || 'D.L. 276').trim();
+    const rawVinculo = String(row['Tipo de vínculo'] || row['Regimen'] || row['REGIMEN'] || '').trim();
     const rawEmail = String(row['Correo'] || row['Email'] || row['CORREO'] || '').trim();
     const rawState = String(row['Estado'] || row['ESTADO'] || 'ACTIVO').trim();
 
@@ -1051,7 +1054,7 @@ export function validateTrabajadoresExcel(
     }
 
     // 8. Régimen Laboral
-    let mappedRegimen: RegimenLaboral = 'D. LEG. 276';
+    let mappedRegimen: RegimenLaboral = '' as RegimenLaboral; // sin régimen inventado si la celda está vacía
     const normReg = normalizeStr(rawVinculo);
     if (normReg.includes('PRACTIC')) mappedRegimen = 'PRACTICANTE';
     else if (normReg.includes('728')) mappedRegimen = 'D. LEG. 728';
@@ -1078,14 +1081,18 @@ export function validateTrabajadoresExcel(
     if (rowHasError) return;
 
     // Resuelve Dependencia
-    const dep = existingDeps.find((d) => d.id === parentDir?.dependencia_id) || existingDeps[0] || {
-      id: 'dep-01',
-      code: '01',
-      name: 'SEDE CENTRAL',
-      type: 'SEDE_CENTRAL',
-      active: true,
-      created_at: new Date().toISOString(),
-    };
+    const dep = existingDeps.find((d) => d.id === parentDir?.dependencia_id) || existingDeps[0];
+      if (!dep) {
+        // Sin dependencia inventada: el usuario debe registrar la dependencia antes de importar.
+        errors.push({
+          rowNumber: rowNum,
+          field: 'Dependencia',
+          value: '',
+          error: 'No hay dependencias registradas. Registre primero la dependencia en Organización.',
+          severity: 'ERROR',
+        });
+        return;
+      }
 
     const isActive = normalizeStr(rawState) !== 'INACTIVO';
 
@@ -1119,7 +1126,7 @@ export function validateTrabajadoresExcel(
         direccion_organo_name: parentDir?.name || existing.direccion_organo_name,
         area_id: parentArea ? parentArea.id : existing.area_id,
         area_name: parentArea ? parentArea.name : (existing.area_name || 'Sin Asignar'),
-        position: rawCargo || existing.position || 'Servidor Público',
+        position: rawCargo || existing.position || '',
         regimen_laboral: mappedRegimen,
         role: existing.role || primaryRole,
         assigned_roles: existing.assigned_roles && existing.assigned_roles.length > 0 ? existing.assigned_roles : assignedRoles,
@@ -1152,9 +1159,9 @@ export function validateTrabajadoresExcel(
         direccion_organo_name: parentDir?.name,
         area_id: parentArea ? parentArea.id : undefined,
         area_name: parentArea ? parentArea.name : 'Sin Asignar',
-        position: rawCargo || 'Servidor Público',
+        position: rawCargo || '',
         regimen_laboral: mappedRegimen,
-        condicion_laboral: 'NOMBRADO',
+        condicion_laboral: '' as any, // el usuario completa la condición laboral
         is_jefe_director: false,
         has_system_access: true,
         username: generatedUsername,
@@ -1358,14 +1365,14 @@ export function validateEncargaturasExcel(
     if (rowHasError) return;
 
     // Resuelve motivo y doc type
-    let mappedMotivo: EncargaturaMotivo = 'VACACIONES';
+    let mappedMotivo: EncargaturaMotivo = '' as EncargaturaMotivo;
     const normMot = normalizeStr(rawMotivo);
     if (normMot.includes('LICENCIA')) mappedMotivo = 'LICENCIA';
     else if (normMot.includes('COMISION')) mappedMotivo = 'COMISION_SERVICIOS';
     else if (normMot.includes('PERMISO')) mappedMotivo = 'PERMISO';
     else if (normMot.includes('FUERA')) mappedMotivo = 'TRABAJO_FUERA_SEDE';
 
-    let mappedDocType: EncargaturaDocumentType = 'MEMORANDO';
+    let mappedDocType: EncargaturaDocumentType = '' as EncargaturaDocumentType;
     const normDoc = normalizeStr(rawDocType);
     if (normDoc.includes('RESOLUCION')) mappedDocType = 'RESOLUCION_DIRECTORAL';
     else if (normDoc.includes('OFICIO')) mappedDocType = 'OFICIO';
@@ -1374,14 +1381,18 @@ export function validateEncargaturasExcel(
     const area = existingAreas.find((a) => a.code.toUpperCase() === rawAreaCode.toUpperCase());
     const cargoEncargadoText = `${dir?.name || 'Jefatura'} (e)`;
 
-    const dep = existingDeps.find((d) => d.id === dir?.dependencia_id) || existingDeps[0] || {
-      id: 'dep-sede-central',
-      code: 'SEDE-01',
-      name: 'Sede Central DRAC',
-      type: 'SEDE_CENTRAL',
-      active: true,
-      created_at: new Date().toISOString(),
-    };
+    const dep = existingDeps.find((d) => d.id === dir?.dependencia_id) || existingDeps[0];
+      if (!dep) {
+        // Sin dependencia inventada: el usuario debe registrar la dependencia antes de importar.
+        errors.push({
+          rowNumber: rowNum,
+          field: 'Dependencia',
+          value: '',
+          error: 'No hay dependencias registradas. Registre primero la dependencia en Organización.',
+          severity: 'ERROR',
+        });
+        return;
+      }
 
     newCount++;
     validRecords.push({

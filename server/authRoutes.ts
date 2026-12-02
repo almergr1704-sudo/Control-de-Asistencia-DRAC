@@ -332,10 +332,10 @@ export function requireRolesMiddleware(allowedRoles: readonly string[]) {
 export async function seedInitialAdminFromEnvIfNeeded(deps: AuthRoutesDeps): Promise<void> {
   const bootPass = String(process.env.ADMIN_BOOTSTRAP_PASSWORD || '').trim();
   const bootUser = String(process.env.ADMIN_BOOTSTRAP_USERNAME || 'superadmin').trim().toLowerCase();
-  const bootEmail = String(process.env.ADMIN_BOOTSTRAP_EMAIL || `${bootUser}@drac.gob.pe`).trim().toLowerCase();
-  const bootDni = String(process.env.ADMIN_BOOTSTRAP_DNI || '10000001').trim();
+  const bootEmail = String(process.env.ADMIN_BOOTSTRAP_EMAIL || '').trim().toLowerCase();
+  const bootDni = String(process.env.ADMIN_BOOTSTRAP_DNI || '').trim();
 
-  if (!bootPass || bootPass.length < 8) {
+  if (!bootPass || bootPass.length < 8 || !bootDni) {
     return;
   }
 
@@ -348,16 +348,12 @@ export async function seedInitialAdminFromEnvIfNeeded(deps: AuthRoutesDeps): Pro
     if (Number(existing.rows[0]?.total || 0) > 0) return;
 
     await pgWithTransaction(async (client) => {
-      await client.query(
-        `INSERT INTO dependencias (id, codigo, nombre, tipo, direccion, activo)
-         VALUES ('dep-01', 'SEDE-01', 'Sede Central - DRAC Cajamarca', 'SEDE_CENTRAL', 'Jr. Huánuco N° 100, Cajamarca', TRUE)
-         ON CONFLICT (id) DO NOTHING`
-      );
+      // Sin sede ficticia: la dependencia la registra el usuario desde Organización.
       await client.query(
         `INSERT INTO trabajadores (id, codigo_drac, dni, nombres, apellido_paterno, apellido_materno, email, dependencia_id, cargo_nombre, es_jefe, estado)
-         VALUES ('emp-super-admin', 'DRAC-0001', $1, 'Administrador', 'General', 'DRAC', $2, 'dep-01', 'Administrador del Sistema', TRUE, 'ACTIVO')
+         VALUES ('emp-super-admin', 'DRAC-0001', $1, $3, '', '', $2, NULL, NULL, TRUE, 'ACTIVO')
          ON CONFLICT (dni) DO NOTHING`,
-        [bootDni, bootEmail]
+        [bootDni, bootEmail || null, bootUser]
       );
       const tRow = await client.query(`SELECT id FROM trabajadores WHERE dni = $1 LIMIT 1`, [bootDni]);
       const tId = tRow.rows[0]?.id || 'emp-super-admin';
@@ -387,15 +383,15 @@ export async function seedInitialAdminFromEnvIfNeeded(deps: AuthRoutesDeps): Pro
         id: idx >= 0 ? emps[idx].id : 'emp-super-admin',
         codigo_trabajador: idx >= 0 ? emps[idx].codigo_trabajador : 'DRAC-0001',
         dni: bootDni,
-        first_name: 'Administrador',
-        last_name: 'Sistema DRAC',
+        first_name: bootUser,
+        last_name: '',
         username: bootUser,
         email: bootEmail,
-        dependencia_id: 'dep-01',
-        dependencia_name: 'Sede Central - DRAC Cajamarca',
-        area_id: 'area-01',
-        area_name: 'Oficina de Recursos Humanos',
-        position: 'Super Administrador del Sistema',
+        dependencia_id: null,
+        dependencia_name: '',
+        area_id: null,
+        area_name: '',
+        position: '',
         role: 'SUPER_ADMIN',
         assigned_roles: ['SUPER_ADMIN'],
         has_system_access: true,
@@ -503,8 +499,8 @@ export function registerAuthRoutes(app: express.Express, deps: AuthRoutesDeps): 
         });
       }
 
-      const username = String(req.body?.username || 'superadmin').trim().toLowerCase();
-      const email = String(req.body?.email || `${username}@drac.gob.pe`).trim().toLowerCase();
+      const username = String(req.body?.username || '').trim().toLowerCase();
+      const email = String(req.body?.email || '').trim().toLowerCase();
       const dni = String(req.body?.dni || '').trim();
       const password = String(req.body?.password || '');
 
@@ -528,16 +524,12 @@ export function registerAuthRoutes(app: express.Express, deps: AuthRoutesDeps): 
           if (Number(check.rows[0]?.total || 0) > 0) {
             return { alreadyClaimed: true };
           }
-          await client.query(
-            `INSERT INTO dependencias (id, codigo, nombre, tipo, direccion, activo)
-             VALUES ('dep-01', 'SEDE-01', 'Sede Central - DRAC Cajamarca', 'SEDE_CENTRAL', 'Jr. Huánuco N° 100, Cajamarca', TRUE)
-             ON CONFLICT (id) DO NOTHING`
-          );
+          // Sin sede ficticia: la dependencia la registra el usuario desde Organización.
           await client.query(
             `INSERT INTO trabajadores (id, codigo_drac, dni, nombres, apellido_paterno, apellido_materno, email, dependencia_id, cargo_nombre, es_jefe, estado)
-             VALUES ('emp-super-admin', 'DRAC-0001', $1, 'Administrador', 'Sistema', 'DRAC', $2, 'dep-01', 'Super Administrador', TRUE, 'ACTIVO')
+             VALUES ('emp-super-admin', 'DRAC-0001', $1, $3, '', '', $2, NULL, NULL, TRUE, 'ACTIVO')
              ON CONFLICT (dni) DO UPDATE SET email = EXCLUDED.email, updated_at = CURRENT_TIMESTAMP`,
-            [dni, email]
+            [dni, email || null, username]
           );
           const empRow = await client.query(`SELECT id FROM trabajadores WHERE dni = $1 LIMIT 1`, [dni]);
           const trabajadorId = empRow.rows[0].id;
@@ -595,15 +587,15 @@ export function registerAuthRoutes(app: express.Express, deps: AuthRoutesDeps): 
         id: idx >= 0 ? emps[idx].id : 'emp-super-admin',
         codigo_trabajador: idx >= 0 ? emps[idx].codigo_trabajador : 'DRAC-0001',
         dni,
-        first_name: 'Administrador',
-        last_name: 'Sistema DRAC',
+        first_name: username,
+        last_name: '',
         username,
         email,
-        dependencia_id: 'dep-01',
-        dependencia_name: 'Sede Central - DRAC Cajamarca',
-        area_id: 'area-01',
-        area_name: 'Oficina de Recursos Humanos',
-        position: 'Super Administrador',
+        dependencia_id: null,
+        dependencia_name: '',
+        area_id: null,
+        area_name: '',
+        position: '',
         role: 'SUPER_ADMIN',
         assigned_roles: ['SUPER_ADMIN'],
         has_system_access: true,
@@ -781,9 +773,9 @@ export function registerAuthRoutes(app: express.Express, deps: AuthRoutesDeps): 
           email: row.email,
           dependencia_id: row.dependencia_id || '',
           area_id: row.area_id || '',
-          position: row.cargo_nombre || 'Servidor Público',
-          regimen_laboral: row.regimen_laboral || 'D.L. 276',
-          condicion_laboral: row.condicion_laboral || 'NOMBRADO',
+          position: row.cargo_nombre || '',
+          regimen_laboral: row.regimen_laboral || '',
+          condicion_laboral: row.condicion_laboral || '',
           role: primaryRole,
           assigned_roles: roles,
           has_system_access: true,
@@ -1021,9 +1013,9 @@ export function registerAuthRoutes(app: express.Express, deps: AuthRoutesDeps): 
             email: row.email,
             dependencia_id: row.dependencia_id || '',
             area_id: row.area_id || '',
-            position: row.cargo_nombre || 'Servidor Público',
-            regimen_laboral: row.regimen_laboral || 'D.L. 276',
-            condicion_laboral: row.condicion_laboral || 'NOMBRADO',
+            position: row.cargo_nombre || '',
+            regimen_laboral: row.regimen_laboral || '',
+            condicion_laboral: row.condicion_laboral || '',
             role: primaryRole,
             assigned_roles: roles,
             has_system_access: true,

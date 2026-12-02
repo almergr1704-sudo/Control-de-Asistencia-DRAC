@@ -699,13 +699,13 @@ export const OrgPersonnelModule: React.FC<OrgPersonnelModuleProps> = ({
           hire_date: emp.hire_date || null,
         },
         institucional: {
-          sede_dependencia: emp.dependencia_name || depMeta?.name || 'Sede Central DRAC',
+          sede_dependencia: emp.dependencia_name || depMeta?.name || '',
           dependencia_tipo: depMeta?.type || 'SEDE_CENTRAL',
           agencia_agraria: depMeta?.type === 'AGENCIA_AGRARIA' ? emp.dependencia_name || depMeta.name : null,
           direccion_organo: emp.direccion_organo_name || 'Sin Dirección Asignada',
           area_oficina: emp.area_name || 'Sin Área',
           subarea: emp.subarea_name || null,
-          cargo: emp.position || 'Servidor Público',
+          cargo: emp.position || '',
           regimen_laboral: emp.regimen_laboral,
           condicion_laboral: emp.condicion_laboral,
           supervisor_name: emp.supervisor_name || null,
@@ -728,7 +728,7 @@ export const OrgPersonnelModule: React.FC<OrgPersonnelModuleProps> = ({
                   id: `${emp.biometric_sync_device_id}__${emp.zkteco_pin || emp.dni}`,
                   device_id: emp.biometric_sync_device_id,
                   device_sn:
-                    devices.find((d) => d.id === emp.biometric_sync_device_id)?.serial_number || 'AEH2223460040',
+                    devices.find((d) => d.id === emp.biometric_sync_device_id)?.serial_number || '',
                   device_name: emp.biometric_sync_device_name || 'Reloj Biométrico DRAC',
                   pin: emp.zkteco_pin || emp.biometric_user_id || emp.dni,
                   link_status: 'VINCULADO',
@@ -829,8 +829,7 @@ export const OrgPersonnelModule: React.FC<OrgPersonnelModuleProps> = ({
         const dirName =
           activeEnc?.direccion_organo_name ||
           emp.direccion_organo_name ||
-          emp.dependencia_name ||
-          'Sede Central DRAC';
+          emp.dependencia_name || '';
         const areaName =
           activeEnc?.area_name ||
           emp.area_name ||
@@ -1084,7 +1083,7 @@ export const OrgPersonnelModule: React.FC<OrgPersonnelModuleProps> = ({
         name: normalizeInstitutionalName(dirName.trim()),
         type: dirType,
         dependencia_id: dirDepId,
-        dependencia_name: selectedDep ? normalizeInstitutionalName(selectedDep.name) : 'Sede Central DRAC',
+        dependencia_name: selectedDep ? normalizeInstitutionalName(selectedDep.name) : '',
       });
     } else {
       onAddDireccionOrgano({
@@ -1092,7 +1091,7 @@ export const OrgPersonnelModule: React.FC<OrgPersonnelModuleProps> = ({
         name: normalizeInstitutionalName(dirName.trim()),
         type: dirType,
         dependencia_id: dirDepId,
-        dependencia_name: selectedDep ? normalizeInstitutionalName(selectedDep.name) : 'Sede Central DRAC',
+        dependencia_name: selectedDep ? normalizeInstitutionalName(selectedDep.name) : '',
         active: true,
       });
     }
@@ -1710,7 +1709,7 @@ export const OrgPersonnelModule: React.FC<OrgPersonnelModuleProps> = ({
                             {emp.dependencia_name}
                           </div>
                           <span className="inline-block mt-0.5 px-1.5 py-0.2 bg-slate-800 text-slate-400 rounded text-[9px] border border-slate-700 truncate max-w-full">
-                            {emp.dependencia_id === 'DEP-01' ? 'Sede Central' : 'Agencia Agraria'}
+                            {emp.dependencia_name || ''}
                           </span>
                         </td>
 
@@ -4223,7 +4222,7 @@ export const OrgPersonnelModule: React.FC<OrgPersonnelModuleProps> = ({
                       <div>
                         <span className="text-slate-400 text-[11px] block">Agencia Agraria:</span>
                         <span className="font-semibold text-slate-200 text-xs mt-0.5 block">
-                          {empProfileData?.institucional.agencia_agraria || 'Sede Central / No aplica'}
+                          {empProfileData?.institucional.agencia_agraria || 'No aplica'}
                         </span>
                       </div>
                       <div>

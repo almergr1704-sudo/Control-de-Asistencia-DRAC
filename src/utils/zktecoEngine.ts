@@ -240,7 +240,7 @@ export async function testZkTecoConnection(
   const targetPort = Number(port) || 7496;
   const numericCommKey = Number(commKey) || 0;
   const nowStr = new Date().toLocaleString('es-PE', { timeZone: 'America/Lima' });
-  const finalSerial = (serial_number || (model === 'G3-id' ? 'AEH2223460040' : 'BIM-DRAC-001')).trim();
+  const finalSerial = String(serial_number || '').trim();
 
   const emptyStages: DeviceStageDetail[] = [
     { stage: 1, name: 'Validación de dirección IP y puerto', status: 'FAILED', message: 'Dirección IP o puerto no especificados.' },
@@ -719,7 +719,7 @@ export function deduplicateAndFilterPunches(
         device_dependencia_tipo: p.device_dependencia_tipo || 'SEDE_CENTRAL',
         device_dependencia_name: p.device_dependencia_name || 'SEDE CENTRAL',
         employee_dni: p.employee_dni || '00000000',
-        employee_name: p.employee_name || 'Servidor DRAC',
+        employee_name: p.employee_name || '',
         timestamp: p.timestamp || new Date().toISOString().replace('T', ' ').substring(0, 19),
         punch_type: p.punch_type || 'AUTO',
         verify_mode: p.verify_mode || 'FINGERPRINT',
@@ -779,7 +779,7 @@ export function compareSystemVsDevice(
       employee_id: emp.id,
       employee_dni: emp.dni,
       employee_name: `${emp.first_name} ${emp.last_name}`,
-      employee_cargo: emp.position || 'Servidor DRAC',
+      employee_cargo: emp.position || '',
       biometric_user_id: biometricId,
       system_status: emp.active ? 'ACTIVO' : 'INACTIVO',
       in_device: !!devUser,

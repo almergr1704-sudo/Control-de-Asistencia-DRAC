@@ -12,6 +12,44 @@ import { fileURLToPath } from 'url';
 import ZKLib from 'node-zklib';
 import pg from 'pg';
 
+// ---------------------------------------------------------------------------
+// Configuración local (escritorio y web): lee variables desde un archivo drac.env
+// sin sobrescribir las que ya vengan del sistema. Orden de búsqueda:
+//   1) DRAC_CONFIG_FILE  2) %APPDATA%\DRAC\drac.env (o ~/.config/DRAC/drac.env)  3) .env del proyecto
+// Formato: CLAVE=valor (una por línea; # para comentarios).
+// ---------------------------------------------------------------------------
+function loadDracEnvFile(): string | null {
+  const candidates = [
+    process.env.DRAC_CONFIG_FILE,
+    process.env.APPDATA ? path.join(process.env.APPDATA, 'DRAC', 'drac.env') : path.join(os.homedir(), '.config', 'DRAC', 'drac.env'),
+    path.resolve(process.cwd(), '.env'),
+  ].filter(Boolean) as string[];
+  for (const file of candidates) {
+    try {
+      if (!fs.existsSync(file)) continue;
+      const lines = fs.readFileSync(file, 'utf-8').split(/\r?\n/);
+      for (const raw of lines) {
+        const line = raw.trim();
+        if (!line || line.startsWith('#')) continue;
+        const eq = line.indexOf('=');
+        if (eq <= 0) continue;
+        const key = line.slice(0, eq).trim();
+        let value = line.slice(eq + 1).trim();
+        if ((value.startsWith('"') && value.endsWith('"')) || (value.startsWith("'") && value.endsWith("'"))) {
+          value = value.slice(1, -1);
+        }
+        if (process.env[key] === undefined || process.env[key] === '') process.env[key] = value;
+      }
+      return file;
+    } catch (err) {
+      console.error('[CONFIG] No se pudo leer', file, err);
+    }
+  }
+  return null;
+}
+const DRAC_ENV_FILE_LOADED = loadDracEnvFile();
+if (DRAC_ENV_FILE_LOADED) console.log('[CONFIG] Configuración cargada desde', DRAC_ENV_FILE_LOADED);
+
 const SERVER_DIR =
   typeof __dirname !== 'undefined'
     ? __dirname
@@ -307,7 +345,8 @@ function getWorkerIdentityCodes(claims: AuthTokenClaims): Set<string> {
 }
 
 app.use('/api', async (req, res, next) => {
-  const reqPath = req.path || '/';
+  // C3: Express no distingue mayúsculas ni barra final; se normaliza para que los filtros de rol no se puedan evadir.
+  const reqPath = String(req.path || '/').toLowerCase().replace(/\/+$/, '') || '/';
   const method = req.method.toUpperCase();
 
   // Rutas públicas de salud y autenticación inicial / cookies
@@ -433,6 +472,19 @@ app.use('/api', async (req, res, next) => {
   });
 });
 
+const corruptBackupsTaken = new Set<string>();
+
+// B1: código correlativo con el año actual de Lima y sin repetir tras eliminaciones (PAP-2027-001, ...).
+function nextInstitutionalCode(prefix: string, list: any[]): string {
+  const year = new Date(Date.now() - 5 * 60 * 60 * 1000).toISOString().slice(0, 4);
+  const re = new RegExp(`^${prefix}-${year}-(\\d+)$`);
+  const maxSeq = (Array.isArray(list) ? list : []).reduce((max, item) => {
+    const match = String(item?.code || '').match(re);
+    return match ? Math.max(max, Number(match[1])) : max;
+  }, 0);
+  return `${prefix}-${year}-${String(maxSeq + 1).padStart(3, '0')}`;
+}
+
 // Helper to read JSON files safely
 function readJsonFile<T>(filePath: string, fallback: T): T {
   try {
@@ -440,7 +492,14 @@ function readJsonFile<T>(filePath: string, fallback: T): T {
     const content = fs.readFileSync(filePath, 'utf-8');
     return JSON.parse(content) as T;
   } catch (err) {
-    console.warn(`Error reading ${filePath}:`, err);
+    console.error(`Error reading ${filePath}:`, err);
+    // A6: si el JSON está dañado, se guarda una copia antes de que otra escritura lo reemplace.
+    try {
+      if (fs.existsSync(filePath) && !corruptBackupsTaken.has(filePath)) {
+        fs.copyFileSync(filePath, `${filePath}.corrupt-${Date.now()}`);
+        corruptBackupsTaken.add(filePath);
+      }
+    } catch {}
     return fallback;
   }
 }
@@ -448,7 +507,8 @@ function readJsonFile<T>(filePath: string, fallback: T): T {
 // Helper to write JSON files safely
 function writeJsonFile<T>(filePath: string, data: T): void {
   try {
-    fs.writeFileSync(filePath, JSON.stringify(data, null, 2), 'utf-8');
+    // A6: escritura atómica (archivo temporal + rename) para no dejar JSON a medio escribir.
+    safeWriteJsonAtomic(filePath, data);
   } catch (err) {
     console.error(`Error writing ${filePath}:`, err);
   }
@@ -456,7 +516,7 @@ function writeJsonFile<T>(filePath: string, data: T): void {
 
 // Persistencia cifrada segura de configuración BioTime PRO (nunca expone contraseñas en GET)
 const DEFAULT_BIOTIME_SERVER_CONFIG = {
-  host: '192.168.1.29',
+  host: '',
   httpPort: 8088,
   protocol: 'http' as 'http' | 'https',
   authMethod: 'AUTO' as 'AUTO' | 'JWT' | 'DRF_TOKEN' | 'DJANGO_SESSION',
@@ -529,7 +589,7 @@ function getPublicBioTimeConfigServer(cfg = loadStoredBioTimeConfigServer()) {
   const hasAuth = Boolean(cfg.authPasswordPlain || cfg.authPasswordEnc);
   const hasPg = Boolean(cfg.pgPasswordPlain || cfg.pgPasswordEnc);
   return {
-    host: String(cfg.host || '192.168.1.29').trim(),
+    host: String(cfg.host || '').trim(),
     httpPort: Number(cfg.httpPort) || 8088,
     protocol: String(cfg.protocol || 'http').toLowerCase() === 'https' ? 'https' : 'http',
     authMethod: String(cfg.authMethod || 'AUTO').toUpperCase(),
@@ -571,7 +631,7 @@ function saveStoredBioTimeConfigServer(payload: any = {}) {
   }
 
   const stored = {
-    host: String(payload.host ?? prev.host ?? '192.168.1.29').trim(),
+    host: String(payload.host ?? prev.host ?? '').trim(),
     httpPort: Number.isInteger(nextHttpPort) && nextHttpPort >= 1 && nextHttpPort <= 65535 ? nextHttpPort : prev.httpPort,
     protocol: String(payload.protocol ?? prev.protocol ?? 'http').toLowerCase() === 'https' ? 'https' : 'http',
     authMethod: String(payload.authMethod ?? prev.authMethod ?? 'AUTO').toUpperCase(),
@@ -604,7 +664,7 @@ function resolveBioTimeEffectiveParamsServer(params: any = {}) {
   const rawAuthPwd = params.authPassword ?? params.webPassword;
   const rawPgPwd = params.pgPassword ?? params.password;
   return {
-    host: String(params.host || stored.host || '192.168.1.29').trim(),
+    host: String(params.host || stored.host || '').trim(),
     protocol: (String(params.protocol || stored.protocol || 'http').toLowerCase() === 'https' ? 'https' : 'http') as 'http' | 'https',
     httpPort: Number(params.httpPort ?? params.webPort ?? stored.httpPort) || 8088,
     webPort: Number(params.httpPort ?? params.webPort ?? stored.httpPort) || 8088,
@@ -845,7 +905,7 @@ app.put('/api/zkteco/devices/:id', (req, res) => {
   const authClaims = getAuthClaims(req);
   const userRole = authClaims?.primary_role || normalizeRole(String(req.body?.user_role || 'TRABAJADOR'));
   const userId = authClaims?.trabajador_id || authClaims?.sub || 'system';
-  const userName = authClaims?.username || String(req.body?.user_name || 'Administrador DRAC').trim();
+  const userName = authClaims?.username || String(req.body?.user_name || 'desconocido').trim();
 
   if (!hasAnyCanonicalRole(authClaims ? [...authClaims.roles, authClaims.primary_role] : [userRole], MANAGEMENT_ROLES)) {
     return res.status(403).json({
@@ -1122,7 +1182,7 @@ app.post('/api/zkteco/devices', (req, res) => {
   const authClaims = getAuthClaims(req);
   const userRole = authClaims?.primary_role || normalizeRole(String(payload.user_role || 'TRABAJADOR'));
   const userId = authClaims?.trabajador_id || authClaims?.sub || 'system';
-  const userName = authClaims?.username || String(payload.user_name || 'Administrador DRAC').trim();
+  const userName = authClaims?.username || String(payload.user_name || 'desconocido').trim();
 
   if (!hasAnyCanonicalRole(authClaims ? [...authClaims.roles, authClaims.primary_role] : [userRole], MANAGEMENT_ROLES)) {
     return res.status(403).json({
@@ -1171,7 +1231,7 @@ app.post('/api/zkteco/devices', (req, res) => {
     status: String(payload.status || 'ONLINE').trim(),
     protocol: String(payload.protocol || 'TCP').trim(),
     location_detail: String(payload.location_detail || 'Sede DRAC Cajamarca').trim(),
-    dependencia_id: payload.dependencia_id || 'dep-01',
+    dependencia_id: payload.dependencia_id || null,
     dependencia_name: payload.dependencia_name || 'SEDE CENTRAL - DRAC CAJAMARCA',
     device_type: payload.device_type || 'FACIAL_G3',
     firmware_version: payload.firmware_version || 'Ver 1.14.0',
@@ -1182,7 +1242,7 @@ app.post('/api/zkteco/devices', (req, res) => {
     enrolled_user_count: 0,
     operator_pc: '192.168.1.33',
     push_enabled: true,
-    push_server_address: '192.168.1.29',
+    push_server_address: '',
     push_server_port: 8088,
     push_endpoint: '/iclock/cdata',
     push_protocol: 'HTTP',
@@ -1261,7 +1321,7 @@ app.delete('/api/zkteco/devices/:id', (req, res) => {
     id: `audit-dev-${Date.now()}`,
     timestamp: new Date().toISOString(),
     user_id: authClaims?.trabajador_id || authClaims?.sub || 'system',
-    user_name: authClaims?.username || 'Administrador DRAC',
+    user_name: authClaims?.username || 'desconocido',
     user_role: authClaims?.primary_role || 'SUPER_ADMIN',
     action: 'ELIMINACION_DISPOSITIVO_ZKTECO',
     entity: 'DISPOSITIVO_ZKTECO',
@@ -1272,7 +1332,7 @@ app.delete('/api/zkteco/devices/:id', (req, res) => {
   writeJsonFile(AUDIT_LOGS_FILE, auditLogs.slice(0, 500));
 
   if (isPostgresConfigured()) {
-    pgQuery(`DELETE FROM dispositivos_zkteco WHERE id = $1`, [removed.id]).catch(() => {});
+    pgQuery(`DELETE FROM dispositivos_zkteco WHERE id = $1`, [removed.id]).catch((err: any) => console.error('[PG] Error de sincronización (M4):', err?.message || err));
   }
 
   return res.json({
@@ -1297,28 +1357,28 @@ const normalizeEmployeePayload = (body: any, existing?: any) => {
     id,
     dni,
     codigo_trabajador: body.codigo_trabajador || existing?.codigo_trabajador || `DRAC-${dni}`,
-    first_name: normFirstName || existing?.first_name || 'Trabajador',
-    last_name: normLastName || existing?.last_name || 'DRAC',
+    first_name: normFirstName || existing?.first_name || '',
+    last_name: normLastName || existing?.last_name || '',
     apellido_paterno: normPat,
     apellido_materno: normMat,
     email: (body.email || existing?.email || '').toLowerCase().trim(),
     phone: String(body.phone || existing?.phone || '').trim(),
     address: normalizeText(body.address || existing?.address || ''),
-    dependencia_id: body.dependencia_id || existing?.dependencia_id || 'dep-01',
-    dependencia_name: normalizeInstitutionalName(body.dependencia_name || existing?.dependencia_name || 'Sede Central'),
+    dependencia_id: body.dependencia_id || existing?.dependencia_id || null,
+    dependencia_name: normalizeInstitutionalName(body.dependencia_name || existing?.dependencia_name || ''),
     direccion_organo_id: body.direccion_organo_id || existing?.direccion_organo_id || '',
     direccion_organo_name: normalizeInstitutionalName(body.direccion_organo_name || existing?.direccion_organo_name || ''),
     area_id: body.area_id || existing?.area_id || '',
     area_name: normalizeInstitutionalName(body.area_name || existing?.area_name || ''),
-    position: normalizeInstitutionalName(body.position || body.cargo || existing?.position || 'Servidor Público'),
-    cargo: normalizeInstitutionalName(body.cargo || body.position || existing?.cargo || 'Servidor Público'),
+    position: normalizeInstitutionalName(body.position || body.cargo || existing?.position || ''),
+    cargo: normalizeInstitutionalName(body.cargo || body.position || existing?.cargo || ''),
     cargo_id: body.cargo_id || existing?.cargo_id || '',
     subarea_id: body.subarea_id !== undefined ? body.subarea_id : (existing?.subarea_id || ''),
     subarea_name: normalizeInstitutionalName(body.subarea_name !== undefined ? body.subarea_name : (existing?.subarea_name || '')),
     supervisor_id: body.supervisor_id !== undefined ? body.supervisor_id : (existing?.supervisor_id || ''),
     supervisor_name: normalizePersonName(body.supervisor_name !== undefined ? body.supervisor_name : (existing?.supervisor_name || '')),
-    regimen_laboral: body.regimen_laboral || existing?.regimen_laboral || 'D.L. 276',
-    condicion_laboral: body.condicion_laboral || body.condicion || existing?.condicion_laboral || 'NOMBRADO',
+    regimen_laboral: body.regimen_laboral || existing?.regimen_laboral || '',
+    condicion_laboral: body.condicion_laboral || body.condicion || existing?.condicion_laboral || '',
     is_jefe_director: Boolean(body.is_jefe_director),
     unidad_dirigida_id: body.unidad_dirigida_id !== undefined ? body.unidad_dirigida_id : (existing?.unidad_dirigida_id || ''),
     unidad_dirigida_name: body.unidad_dirigida_name !== undefined ? body.unidad_dirigida_name : (existing?.unidad_dirigida_name || ''),
@@ -1335,14 +1395,14 @@ const normalizeEmployeePayload = (body: any, existing?: any) => {
     password_hash: body.password_hash || existing?.password_hash || null,
     password_salt: body.password_salt || existing?.password_salt || null,
     active: body.active !== undefined ? Boolean(body.active) : true,
-    hire_date: body.hire_date || existing?.hire_date || '2026-01-01',
+    hire_date: body.hire_date || existing?.hire_date || null,
     zkteco_pin: body.zkteco_pin !== undefined ? String(body.zkteco_pin).trim() : (existing?.zkteco_pin || dni),
     biometric_user_id: body.biometric_user_id !== undefined ? body.biometric_user_id : (existing?.biometric_user_id || body.zkteco_pin || dni),
     biometric_sync_device_id: body.biometric_sync_device_id !== undefined ? body.biometric_sync_device_id : (existing?.biometric_sync_device_id || undefined),
     biometric_sync_device_name: body.biometric_sync_device_name !== undefined ? body.biometric_sync_device_name : (existing?.biometric_sync_device_name || undefined),
     biometric_sync_status: body.biometric_sync_status !== undefined ? body.biometric_sync_status : (existing?.biometric_sync_status || undefined),
-    schedule_id: body.schedule_id || existing?.schedule_id || 'hor-01',
-    schedule_name: normalizeInstitutionalName(body.schedule_name || existing?.schedule_name || 'Jornada Partida Institucional DRAC'),
+    schedule_id: body.schedule_id || existing?.schedule_id || null,
+    schedule_name: normalizeInstitutionalName(body.schedule_name || existing?.schedule_name || ''),
     updated_at: new Date().toISOString(),
   };
 };
@@ -1595,8 +1655,8 @@ app.post('/api/direcciones', (req, res) => {
     code: String(req.body.code || `DIR-0${direcciones.length + 1}`).trim().toUpperCase(),
     name: normalizeInstitutionalName(req.body.name),
     type: req.body.type || 'DIRECCION',
-    dependencia_id: req.body.dependencia_id || 'dep-01',
-    dependencia_name: normalizeInstitutionalName(req.body.dependencia_name || 'Sede Central'),
+    dependencia_id: req.body.dependencia_id || null,
+    dependencia_name: normalizeInstitutionalName(req.body.dependencia_name || ''),
     active: req.body.active !== undefined ? Boolean(req.body.active) : true,
     created_at: req.body.created_at || new Date().toISOString(),
   };
@@ -1662,8 +1722,8 @@ app.post('/api/areas', (req, res) => {
     code: String(req.body.code || `AREA-0${areas.length + 1}`).trim().toUpperCase(),
     name: normalizeInstitutionalName(req.body.name),
     tipo: req.body.tipo || 'OFICINA',
-    dependencia_id: req.body.dependencia_id || 'dep-01',
-    dependencia_name: normalizeInstitutionalName(req.body.dependencia_name || 'Sede Central'),
+    dependencia_id: req.body.dependencia_id || null,
+    dependencia_name: normalizeInstitutionalName(req.body.dependencia_name || ''),
     direccion_organo_id: req.body.direccion_organo_id || '',
     direccion_organo_name: normalizeInstitutionalName(req.body.direccion_organo_name || ''),
     active: req.body.active !== undefined ? Boolean(req.body.active) : true,
@@ -1850,15 +1910,20 @@ app.get('/api/turnos', (req, res) => {
 
 app.post('/api/turnos', (req, res) => {
   const turnos = readJsonFile<any[]>(TURNOS_FILE, []);
+  // No se inventan horas: inicio y fin del turno son obligatorios.
+  const HHMM_RE = /^([01]\d|2[0-3]):[0-5]\d(:[0-5]\d)?$/;
+  if (!HHMM_RE.test(String(req.body.start_time || '').trim()) || !HHMM_RE.test(String(req.body.end_time || '').trim())) {
+    return res.status(400).json({ success: false, message: 'Debe indicar hora de inicio y fin del turno (HH:MM).' });
+  }
   const newTurno = {
     id: req.body.id || `turno-${Date.now()}`,
     code: String(req.body.code || `T-0${turnos.length + 1}`).trim().toUpperCase(),
     name: String(req.body.name || 'Nuevo Turno').trim(),
     description: String(req.body.description || '').trim(),
-    start_time: String(req.body.start_time || '08:00').trim(),
-    end_time: String(req.body.end_time || '13:00').trim(),
-    window_entry_start: String(req.body.window_entry_start || '07:00').trim(),
-    window_exit_limit: String(req.body.window_exit_limit || '13:30').trim(),
+    start_time: String(req.body.start_time).trim(),
+    end_time: String(req.body.end_time).trim(),
+    window_entry_start: req.body.window_entry_start ? String(req.body.window_entry_start).trim() : null,
+    window_exit_limit: req.body.window_exit_limit ? String(req.body.window_exit_limit).trim() : null,
     tolerance_minutes: Number(req.body.tolerance_minutes ?? 10),
     tolerance_exit_minutes: Number(req.body.tolerance_exit_minutes ?? 0),
     is_overnight: Boolean(req.body.is_overnight),
@@ -1886,7 +1951,7 @@ app.post('/api/turnos', (req, res) => {
          codigo = EXCLUDED.codigo, nombre = EXCLUDED.nombre, hora_inicio = EXCLUDED.hora_inicio,
          hora_fin = EXCLUDED.hora_fin, tolerancia_minutos = EXCLUDED.tolerancia_minutos, updated_at = CURRENT_TIMESTAMP`,
       [newTurno.id, newTurno.code, newTurno.name, newTurno.start_time, newTurno.end_time, newTurno.tolerance_minutes]
-    ).catch(() => {});
+    ).catch((err: any) => console.error('[PG] Error de sincronización (M4):', err?.message || err));
   }
 
   return res.status(201).json({ success: true, message: 'Turno guardado correctamente.', data: newTurno });
@@ -1919,7 +1984,7 @@ app.put('/api/turnos/:id', (req, res) => {
          codigo = EXCLUDED.codigo, nombre = EXCLUDED.nombre, hora_inicio = EXCLUDED.hora_inicio,
          hora_fin = EXCLUDED.hora_fin, tolerancia_minutos = EXCLUDED.tolerancia_minutos, updated_at = CURRENT_TIMESTAMP`,
       [turnos[idx].id, turnos[idx].code, turnos[idx].name, turnos[idx].start_time, turnos[idx].end_time, turnos[idx].tolerance_minutes]
-    ).catch(() => {});
+    ).catch((err: any) => console.error('[PG] Error de sincronización (M4):', err?.message || err));
   }
 
   return res.json({ success: true, message: 'Turno actualizado exitosamente.', data: turnos[idx] });
@@ -1936,7 +2001,7 @@ app.delete('/api/turnos/:id', (req, res) => {
   writeJsonFile(TURNOS_FILE, turnos);
 
   if (isPostgresConfigured()) {
-    pgQuery(`DELETE FROM turnos WHERE id = $1`, [id]).catch(() => {});
+    pgQuery(`DELETE FROM turnos WHERE id = $1`, [id]).catch((err: any) => console.error('[PG] Error de sincronización (M4):', err?.message || err));
   }
 
   return res.json({ success: true, message: 'Turno eliminado correctamente.', data: removed });
@@ -1968,7 +2033,7 @@ app.post('/api/horarios', (req, res) => {
     turno2_name: req.body.turn_count === 2 ? (req.body.turno2_name || (t2 ? `${t2.name} (${t2.start_time} - ${t2.end_time})` : null)) : null,
     working_days: Array.isArray(req.body.working_days) && req.body.working_days.length > 0 ? req.body.working_days : ['MON', 'TUE', 'WED', 'THU', 'FRI'],
     active: req.body.active !== undefined ? Boolean(req.body.active) : true,
-    effective_start_date: req.body.effective_start_date || '2026-01-01',
+    effective_start_date: req.body.effective_start_date || null,
     effective_end_date: req.body.effective_end_date || null,
     version: Number(req.body.version || 1),
     total_hours: Number(req.body.total_hours || (req.body.turn_count === 2 ? 8 : 8)),
@@ -1996,7 +2061,7 @@ app.post('/api/horarios', (req, res) => {
          codigo = EXCLUDED.codigo, nombre = EXCLUDED.nombre, total_turnos = EXCLUDED.total_turnos,
          turno1_id = EXCLUDED.turno1_id, turno2_id = EXCLUDED.turno2_id, activo = EXCLUDED.activo, updated_at = CURRENT_TIMESTAMP`,
       [newHorario.id, newHorario.code, newHorario.name, newHorario.turn_count, newHorario.turno1_id, newHorario.turn_count === 2 && newHorario.turno2_id ? newHorario.turno2_id : null, newHorario.active]
-    ).catch(() => {});
+    ).catch((err: any) => console.error('[PG] Error de sincronización (M4):', err?.message || err));
   }
 
   return res.status(201).json({ success: true, message: 'Horario guardado correctamente.', data: newHorario });
@@ -2027,7 +2092,7 @@ app.put('/api/horarios/:id', (req, res) => {
          codigo = EXCLUDED.codigo, nombre = EXCLUDED.nombre, total_turnos = EXCLUDED.total_turnos,
          turno1_id = EXCLUDED.turno1_id, turno2_id = EXCLUDED.turno2_id, activo = EXCLUDED.activo, updated_at = CURRENT_TIMESTAMP`,
       [horarios[idx].id, horarios[idx].code, horarios[idx].name, horarios[idx].turn_count, horarios[idx].turno1_id, horarios[idx].turn_count === 2 && horarios[idx].turno2_id ? horarios[idx].turno2_id : null, horarios[idx].active]
-    ).catch(() => {});
+    ).catch((err: any) => console.error('[PG] Error de sincronización (M4):', err?.message || err));
   }
 
   return res.json({ success: true, message: 'Horario actualizado exitosamente.', data: horarios[idx] });
@@ -2044,7 +2109,7 @@ app.delete('/api/horarios/:id', (req, res) => {
   writeJsonFile(HORARIOS_FILE, horarios);
 
   if (isPostgresConfigured()) {
-    pgQuery(`DELETE FROM horarios WHERE id = $1`, [id]).catch(() => {});
+    pgQuery(`DELETE FROM horarios WHERE id = $1`, [id]).catch((err: any) => console.error('[PG] Error de sincronización (M4):', err?.message || err));
   }
 
   return res.json({ success: true, message: 'Horario eliminado exitosamente.', data: removed });
@@ -2080,22 +2145,29 @@ app.post('/api/asignacion-horarios', (req, res) => {
   const emp = employees.find((e) => e.dni === req.body.employee_dni || e.id === req.body.employee_id);
   const hor = horarios.find((h) => h.id === req.body.horario_id || h.code === req.body.horario_id);
 
+  // No se asignan horarios ni trabajadores inexistentes (sin datos ficticios).
+  if (!emp) {
+    return res.status(404).json({ success: false, message: 'Trabajador no encontrado: no se puede asignar horario.' });
+  }
+  if (!hor) {
+    return res.status(404).json({ success: false, message: 'Horario no encontrado: seleccione un horario registrado.' });
+  }
   const newAsignacion = {
     id: req.body.id || `asig-${Date.now()}-${Math.floor(Math.random() * 1000)}`,
     employee_id: emp?.id || req.body.employee_id || `emp-${req.body.employee_dni}`,
     employee_dni: String(req.body.employee_dni || emp?.dni || '').trim(),
-    employee_name: normalizePersonName(emp ? `${emp.first_name} ${emp.last_name}` : (req.body.employee_name || 'Trabajador')),
-    employee_cargo: normalizeInstitutionalName(emp?.cargo || emp?.position || req.body.employee_cargo || 'Servidor DRAC'),
-    dependencia_name: normalizeInstitutionalName(emp?.dependencia_name || req.body.dependencia_name || 'Sede Central - DRAC Cajamarca'),
-    area_name: normalizeInstitutionalName(emp?.area_name || req.body.area_name || 'General'),
-    horario_id: hor?.id || req.body.horario_id || 'hor-01',
-    horario_name: normalizeInstitutionalName(hor?.name || req.body.horario_name || 'Jornada Partida Institucional DRAC'),
-    horario_code: hor?.code || req.body.horario_code || 'HOR-01',
+    employee_name: normalizePersonName(emp ? `${emp.first_name} ${emp.last_name}` : (req.body.employee_name || '')),
+    employee_cargo: normalizeInstitutionalName(emp?.cargo || emp?.position || req.body.employee_cargo || ''),
+    dependencia_name: normalizeInstitutionalName(emp?.dependencia_name || req.body.dependencia_name || ''),
+    area_name: normalizeInstitutionalName(emp?.area_name || req.body.area_name || ''),
+    horario_id: hor.id,
+    horario_name: normalizeInstitutionalName(hor.name || ''),
+    horario_code: hor.code || null,
     fecha_inicio: String(req.body.fecha_inicio || new Date().toISOString().substring(0, 10)).trim(),
     fecha_fin: req.body.fecha_fin ? String(req.body.fecha_fin).trim() : null,
     tipo_asignacion: (req.body.tipo_asignacion || (req.body.fecha_fin ? 'TEMPORAL' : 'PERMANENTE')) as any,
-    motivo: String(req.body.motivo || (req.body.tipo_asignacion === 'TEMPORAL' ? 'Asignación temporal por requerimiento de servicio' : 'Horario regular institucional')).trim(),
-    documento_sustento: req.body.documento_sustento ? String(req.body.documento_sustento).trim() : 'Memorando Institucional',
+    motivo: String(req.body.motivo || (req.body.tipo_asignacion === 'TEMPORAL' ? '' : '')).trim(),
+    documento_sustento: req.body.documento_sustento ? String(req.body.documento_sustento).trim() : '',
     activo: req.body.activo !== undefined ? Boolean(req.body.activo) : true,
     created_at: req.body.created_at || new Date().toISOString(),
     updated_at: new Date().toISOString(),
@@ -2130,7 +2202,7 @@ app.post('/api/asignacion-horarios', (req, res) => {
          tipo_asignacion = EXCLUDED.tipo_asignacion, motivo = EXCLUDED.motivo, documento_sustento = EXCLUDED.documento_sustento,
          activo = EXCLUDED.activo, updated_at = CURRENT_TIMESTAMP`,
       [newAsignacion.id, newAsignacion.employee_id, newAsignacion.horario_id, newAsignacion.fecha_inicio, newAsignacion.fecha_fin || null, newAsignacion.tipo_asignacion, newAsignacion.motivo, newAsignacion.documento_sustento, newAsignacion.activo]
-    ).catch(() => {});
+    ).catch((err: any) => console.error('[PG] Error de sincronización (M4):', err?.message || err));
   }
 
   return res.status(201).json({
@@ -2168,7 +2240,7 @@ app.put('/api/asignacion-horarios/:id', (req, res) => {
          tipo_asignacion = EXCLUDED.tipo_asignacion, motivo = EXCLUDED.motivo, documento_sustento = EXCLUDED.documento_sustento,
          activo = EXCLUDED.activo, updated_at = CURRENT_TIMESTAMP`,
       [asignaciones[idx].id, asignaciones[idx].employee_id, asignaciones[idx].horario_id, asignaciones[idx].fecha_inicio, asignaciones[idx].fecha_fin || null, asignaciones[idx].tipo_asignacion, asignaciones[idx].motivo, asignaciones[idx].documento_sustento, asignaciones[idx].activo]
-    ).catch(() => {});
+    ).catch((err: any) => console.error('[PG] Error de sincronización (M4):', err?.message || err));
   }
 
   return res.json({ success: true, message: 'Asignación actualizada exitosamente.', data: asignaciones[idx] });
@@ -2185,7 +2257,7 @@ app.delete('/api/asignacion-horarios/:id', (req, res) => {
   writeJsonFile(ASIGNACIONES_FILE, asignaciones);
 
   if (isPostgresConfigured()) {
-    pgQuery(`DELETE FROM asignacion_horarios WHERE id = $1`, [id]).catch(() => {});
+    pgQuery(`DELETE FROM asignacion_horarios WHERE id = $1`, [id]).catch((err: any) => console.error('[PG] Error de sincronización (M4):', err?.message || err));
   }
 
   return res.json({ success: true, message: 'Asignación eliminada correctamente.', data: removed });
@@ -2211,9 +2283,9 @@ app.post('/api/asignacion-horarios/bulk', (req, res) => {
       employee_id: emp.id,
       employee_dni: emp.dni,
       employee_name: normalizePersonName(`${emp.first_name} ${emp.last_name}`),
-      employee_cargo: normalizeInstitutionalName(emp.cargo || emp.position || 'Servidor DRAC'),
-      dependencia_name: normalizeInstitutionalName(emp.dependencia_name || 'Sede Central - DRAC Cajamarca'),
-      area_name: normalizeInstitutionalName(emp.area_name || 'General'),
+      employee_cargo: normalizeInstitutionalName(emp.cargo || emp.position || ''),
+      dependencia_name: normalizeInstitutionalName(emp.dependencia_name || ''),
+      area_name: normalizeInstitutionalName(emp.area_name || ''),
       horario_id: hor.id,
       horario_name: normalizeInstitutionalName(hor.name),
       horario_code: hor.code,
@@ -2272,19 +2344,30 @@ app.post('/api/papeletas', (req, res) => {
       return res.status(403).json({ success: false, message: 'Solo puede registrar papeletas a su propio nombre.' });
     }
     body.employee_id = authClaims.trabajador_id;
+    // C2: el trabajador no puede fijar estados de aprobación ni firmas, ni tocar registros ajenos o ya tramitados.
+    const WORKER_ALLOWED_STATUS = ['PENDING_BOSS', 'ANULADA'];
+    for (const f of ['signed_at', 'signed_by', 'approved_by', 'approved_at', 'approved_by_role', 'rejected_by', 'rejected_at', 'audits', 'created_by', 'created_by_role', 'record_version', 'supervisor_delegation_info', 'hora_real_salida', 'hora_real_retorno', 'created_at']) {
+      delete (body as any)[f];
+    }
+    const prevOwn = body.id ? paps.find((x: any) => x.id === body.id) : null;
+    if (prevOwn && (prevOwn.employee_id !== authClaims.trabajador_id || String(prevOwn.status || 'PENDING_BOSS') !== 'PENDING_BOSS')) {
+      return res.status(403).json({ success: false, message: 'No puede modificar una papeleta de otra persona o que ya fue tramitada.' });
+    }
+    if (!prevOwn) body.status = 'PENDING_BOSS';
+    else if (body.status !== undefined && !WORKER_ALLOWED_STATUS.includes(String(body.status))) body.status = prevOwn.status;
   }
 
   const newPap = {
     ...body,
     id: body.id || `pap-${Date.now()}`,
-    code: body.code || `PAP-2026-${String(paps.length + 1).padStart(3, '0')}`,
+    code: body.code || nextInstitutionalCode('PAP', paps),
     employee_name: normalizePersonName(body.employee_name),
     dependencia_name: normalizeInstitutionalName(body.dependencia_name),
     direccion_organo_name: normalizeInstitutionalName(body.direccion_organo_name),
     area_name: normalizeInstitutionalName(body.area_name),
     supervisor_name: normalizePersonName(body.supervisor_name),
     destino: normalizeText(body.destino),
-    created_at: body.created_at || new Date().toISOString(),
+    created_at: paps.find((x: any) => x.id === body.id)?.created_at || body.created_at || new Date().toISOString(), // B2
     updated_at: new Date().toISOString(),
   };
 
@@ -2312,7 +2395,7 @@ app.post('/api/papeletas', (req, res) => {
         newPap.hora_real_salida || null, newPap.hora_real_retorno || null,
         newPap.status || 'PENDING_BOSS', newPap.created_at, newPap.updated_at,
       ]
-    ).catch(() => {});
+    ).catch((err: any) => console.error('[PG] Error de sincronización (M4):', err?.message || err));
   }
 
   return res.status(201).json({ success: true, message: 'Papeleta guardada correctamente.', data: newPap });
@@ -2326,10 +2409,22 @@ app.put('/api/papeletas/:id', (req, res) => {
     return res.status(404).json({ success: false, message: 'Papeleta no encontrada.' });
   }
 
+  // C4: campos de identidad inmutables; nadie cambia el estado de su propio trámite (salvo anularlo); se registra quién cambió el estado.
+  const putClaims = getAuthClaims(req);
+  const incoming: any = { ...(req.body || {}) };
+  for (const f of ['id', 'code', 'employee_id', 'employee_dni', 'created_at', 'created_by', 'created_by_role', 'record_version', 'audits']) delete incoming[f];
+  const statusChanging = incoming.status !== undefined && String(incoming.status) !== String(paps[idx].status);
+  if (statusChanging && putClaims && paps[idx].employee_id === putClaims.trabajador_id && String(incoming.status) !== 'ANULADA') {
+    return res.status(403).json({ success: false, message: 'No puede aprobar ni cambiar el estado de su propia papeleta.' });
+  }
+  if (statusChanging) {
+    incoming.status_changed_by = putClaims?.username || putClaims?.sub || null;
+    incoming.status_changed_at = new Date().toISOString();
+  }
   const nextVer = (Number(paps[idx].record_version) || 1) + 1;
   paps[idx] = {
     ...paps[idx],
-    ...req.body,
+    ...incoming,
     updated_at: new Date().toISOString(),
     record_version: nextVer,
   };
@@ -2339,7 +2434,7 @@ app.put('/api/papeletas/:id', (req, res) => {
     pgQuery(
       `UPDATE papeletas SET estado = $1, hora_real_salida = $2::time, hora_real_retorno = $3::time, updated_at = $4 WHERE id = $5`,
       [paps[idx].status, paps[idx].hora_real_salida || null, paps[idx].hora_real_retorno || null, paps[idx].updated_at, paps[idx].id]
-    ).catch(() => {});
+    ).catch((err: any) => console.error('[PG] Error de sincronización (M4):', err?.message || err));
   }
 
   return res.json({ success: true, message: 'Papeleta actualizada exitosamente.', data: paps[idx] });
@@ -2355,7 +2450,7 @@ app.delete('/api/papeletas/:id', (req, res) => {
   const removed = paps.splice(idx, 1)[0];
   writeJsonFile(PAPELETAS_FILE, paps);
   if (isPostgresConfigured()) {
-    pgQuery(`DELETE FROM papeletas WHERE id = $1`, [id]).catch(() => {});
+    pgQuery(`DELETE FROM papeletas WHERE id = $1`, [id]).catch((err: any) => console.error('[PG] Error de sincronización (M4):', err?.message || err));
   }
 
   return res.json({ success: true, message: 'Papeleta eliminada.', data: removed });
@@ -2387,19 +2482,30 @@ app.post('/api/vacaciones', (req, res) => {
       return res.status(403).json({ success: false, message: 'Solo puede registrar vacaciones a su propio nombre.' });
     }
     body.employee_id = authClaims.trabajador_id;
+    // C2: el trabajador no puede fijar estados de aprobación ni firmas, ni tocar registros ajenos o ya tramitados.
+    const WORKER_ALLOWED_STATUS = ['SOLICITADA', 'ANULADA'];
+    for (const f of ['signed_at', 'signed_by', 'approved_by', 'approved_at', 'approved_by_role', 'rejected_by', 'rejected_at', 'audits', 'created_by', 'created_by_role', 'record_version', 'supervisor_delegation_info', 'hora_real_salida', 'hora_real_retorno', 'created_at']) {
+      delete (body as any)[f];
+    }
+    const prevOwn = body.id ? vacs.find((x: any) => x.id === body.id) : null;
+    if (prevOwn && (prevOwn.employee_id !== authClaims.trabajador_id || String(prevOwn.status || 'SOLICITADA') !== 'SOLICITADA')) {
+      return res.status(403).json({ success: false, message: 'No puede modificar una solicitud de vacaciones de otra persona o que ya fue tramitada.' });
+    }
+    if (!prevOwn) body.status = 'SOLICITADA';
+    else if (body.status !== undefined && !WORKER_ALLOWED_STATUS.includes(String(body.status))) body.status = prevOwn.status;
   }
 
   const newVac = {
     ...body,
     id: body.id || `vac-${Date.now()}`,
-    code: body.code || `VAC-2026-${String(vacs.length + 1).padStart(3, '0')}`,
+    code: body.code || nextInstitutionalCode('VAC', vacs),
     employee_name: normalizePersonName(body.employee_name),
     dependencia_name: normalizeInstitutionalName(body.dependencia_name),
     direccion_organo_name: normalizeInstitutionalName(body.direccion_organo_name),
     area_name: normalizeInstitutionalName(body.area_name),
     position: normalizeInstitutionalName(body.position),
     supervisor_name: normalizePersonName(body.supervisor_name),
-    created_at: body.created_at || new Date().toISOString(),
+    created_at: vacs.find((x: any) => x.id === body.id)?.created_at || body.created_at || new Date().toISOString(), // B2
     updated_at: new Date().toISOString(),
   };
 
@@ -2424,10 +2530,22 @@ app.put('/api/vacaciones/:id', (req, res) => {
     return res.status(404).json({ success: false, message: 'Registro de vacación no encontrado.' });
   }
 
+  // C4: campos de identidad inmutables; nadie cambia el estado de su propio trámite (salvo anularlo); se registra quién cambió el estado.
+  const putClaims = getAuthClaims(req);
+  const incoming: any = { ...(req.body || {}) };
+  for (const f of ['id', 'code', 'employee_id', 'employee_dni', 'created_at', 'created_by', 'created_by_role', 'record_version', 'audits']) delete incoming[f];
+  const statusChanging = incoming.status !== undefined && String(incoming.status) !== String(vacs[idx].status);
+  if (statusChanging && putClaims && vacs[idx].employee_id === putClaims.trabajador_id && String(incoming.status) !== 'ANULADA') {
+    return res.status(403).json({ success: false, message: 'No puede aprobar ni cambiar el estado de sus propias vacaciones.' });
+  }
+  if (statusChanging) {
+    incoming.status_changed_by = putClaims?.username || putClaims?.sub || null;
+    incoming.status_changed_at = new Date().toISOString();
+  }
   const nextVer = (Number(vacs[idx].record_version) || 1) + 1;
   vacs[idx] = {
     ...vacs[idx],
-    ...req.body,
+    ...incoming,
     updated_at: new Date().toISOString(),
     record_version: nextVer,
   };
@@ -2726,7 +2844,7 @@ function parseZkAttlogBuffer(dataBuf: Buffer, serial: string, host: string): any
   return punches;
 }
 
-function parseZkAttlogText(rawContent: string, serialHint: string = 'AEH2223460040'): any[] {
+function parseZkAttlogText(rawContent: string, serialHint: string = ''): any[] {
   if (!rawContent || typeof rawContent !== 'string') return [];
   const lines = rawContent.split(/\r?\n/);
   const punches: any[] = [];
@@ -2813,75 +2931,8 @@ function parseZkAttlogText(rawContent: string, serialHint: string = 'AEH22234600
   return punches;
 }
 
-// Helper: Genera o actualiza asistencia diaria SOLO para trabajadores identificados
-function upsertAttendanceFromIdentifiedPunch(
-  existingAttendance: any[],
-  emp: any,
-  punchRecord: any
-): void {
-  const fechaPart = punchRecord.fecha;
-  const horaPart = punchRecord.hora;
-  const punchHour = horaPart ? horaPart.substring(0, 5) : '';
-  if (!emp || !fechaPart || !punchHour) return;
-
-  const empDni = emp.dni;
-  const workerName = normalizePersonName(`${emp.first_name} ${emp.last_name}`);
-  const attIndex = existingAttendance.findIndex((a) => a.employee_dni === empDni && a.fecha === fechaPart);
-
-  if (attIndex === -1) {
-    const isLate = punchHour > '08:10';
-    existingAttendance.unshift({
-      id: `att-${emp.id || empDni}-${fechaPart}`,
-      employee_id: emp.id,
-      employee_dni: empDni,
-      employee_codigo_drac: emp.codigo_trabajador || null,
-      employee_name: workerName,
-      dependencia_id: emp.dependencia_id || 'dep-01',
-      dependencia_name: normalizeInstitutionalName(emp.dependencia_name || 'Sede Central - DRAC Cajamarca'),
-      direccion_organo_name: normalizeInstitutionalName(emp.direccion_organo_name || ''),
-      area_id: emp.area_id || '',
-      area_name: normalizeInstitutionalName(emp.area_name || ''),
-      cargo_name: normalizeInstitutionalName(emp.position || emp.cargo || emp.cargo_name || ''),
-      fecha: fechaPart,
-      t1_scheduled_in: '08:00',
-      t1_scheduled_out: '13:00',
-      t1_real_in: punchHour,
-      t1_real_out: null,
-      t2_scheduled_in: '14:00',
-      t2_scheduled_out: '17:00',
-      t2_real_in: null,
-      t2_real_out: null,
-      status: isLate ? 'LATE' : 'PUNCTUAL',
-      tardiness_minutes: isLate ? 15 : 0,
-      net_tardiness_minutes: isLate ? 5 : 0,
-      total_effective_hours: 4.5,
-      raw_punch_id: punchRecord.id,
-      record_version: 1,
-      created_at: new Date().toISOString(),
-      updated_at: new Date().toISOString(),
-    });
-  } else {
-    const att = existingAttendance[attIndex];
-    att.employee_id = emp.id;
-    att.employee_dni = empDni;
-    att.employee_codigo_drac = emp.codigo_trabajador || att.employee_codigo_drac || null;
-    att.employee_name = workerName;
-    att.dependencia_name = normalizeInstitutionalName(emp.dependencia_name || att.dependencia_name || '');
-    att.direccion_organo_name = normalizeInstitutionalName(emp.direccion_organo_name || att.direccion_organo_name || '');
-    att.area_name = normalizeInstitutionalName(emp.area_name || att.area_name || '');
-    att.cargo_name = normalizeInstitutionalName(emp.position || emp.cargo || emp.cargo_name || att.cargo_name || '');
-    if (!att.t1_real_in) att.t1_real_in = punchHour;
-    else if (!att.t1_real_out && punchHour <= '13:30') att.t1_real_out = punchHour;
-    else if (!att.t2_real_in && punchHour >= '13:45') att.t2_real_in = punchHour;
-    else if (!att.t2_real_out && punchHour >= '16:00') {
-      att.t2_real_out = punchHour;
-      att.total_effective_hours = 8.0;
-    }
-    att.record_version = (Number(att.record_version) || 1) + 1;
-    att.updated_at = new Date().toISOString();
-    existingAttendance[attIndex] = att;
-  }
-}
+// (Eliminado) upsertAttendanceFromIdentifiedPunch: helper sin uso que calculaba asistencia con
+// un horario fijo 08:00-13:00 inventado. El único motor válido es attendanceCalculator.ts.
 
 function normalizePgPunchSource(raw?: string): 'TCP' | 'ADMS' | 'BIOTIME' {
   const s = String(raw || '').toUpperCase();
@@ -3018,7 +3069,7 @@ async function integrateRealPunchesIntoSystem(
     const normTs = normalizeTimestamp(rawTime);
     if (!rawTime || !normTs || rawTime.startsWith('0000') || rawTime.startsWith('1970')) continue;
 
-    const deviceSn = String(deviceInfo?.serial || p.device_sn || '').trim().toUpperCase() || 'AEH2223460040';
+    const deviceSn = String(deviceInfo?.serial || p.device_sn || '').trim().toUpperCase() || '';
     const key = `${deviceSn}_${rawPin}_${normTs}`;
     if (existingKeys.has(key)) {
       duplicatesSkipped++;
@@ -3101,8 +3152,9 @@ async function integrateRealPunchesIntoSystem(
       savePunches: (list) => writeJsonFile(RAW_PUNCHES_FILE, list),
       getReglas: () => readJsonFile<ReglasAsistenciaConfig | null>(REGLAS_ASISTENCIA_FILE, null),
       getScheduleForEmployee: getScheduleForEmployeeFromLocal,
+      isDateClosed: (fechaYmd: string) => isPeriodClosed(fechaYmd, readJsonFile<any[]>(CLOSED_PERIODS_FILE, [])),
       appendAudit: appendAuthAudit,
-    }).catch(() => {});
+    }).catch((err: any) => console.error('[PG] Error de sincronización (M4):', err?.message || err));
   }
 
   if (!isPostgresConfigured()) {
@@ -3418,7 +3470,7 @@ async function authenticateBioTimeServer({
 }
 
 async function detectBioTimePortsServer({
-  host = '192.168.1.29',
+  host = '',
   protocol = 'http',
   configuredPort = 8088,
   ports,
@@ -3430,7 +3482,7 @@ async function detectBioTimePortsServer({
   ports?: number[];
   timeoutMs?: number;
 }) {
-  const cleanHost = String(host || '192.168.1.29').trim();
+  const cleanHost = String(host || '').trim();
   const cleanProto = String(protocol || 'http').toLowerCase() === 'https' ? 'https' : 'http';
   const defaultList = [Number(configuredPort) || 8088, 8088, 89, 8000, 8080, 80, 443, 8090, 8888];
   const candidatePorts = [...new Set((Array.isArray(ports) && ports.length > 0 ? ports : defaultList).map((p) => Number(p)).filter((p) => Number.isInteger(p) && p >= 1 && p <= 65535))];
@@ -3773,7 +3825,7 @@ async function testBioTimeConnectionServer(config: any = {}) {
 }
 
 async function fetchBioTimeTerminalsServer(params: any = {}) {
-  const cleanHost = String(params.host || '192.168.1.29').trim();
+  const cleanHost = String(params.host || '').trim();
   const cleanProto = String(params.protocol || 'http').toLowerCase() === 'https' ? 'https' : 'http';
   const port = Number(params.httpPort ?? params.webPort ?? 8088);
   const authMethod = String(params.authMethod || 'AUTO').toUpperCase();
@@ -3862,7 +3914,7 @@ async function fetchBioTimeHttpApiServer(options: {
   punches: any[];
   message: string;
 }> {
-  const cleanHost = String(options?.host || '192.168.1.29').trim();
+  const cleanHost = String(options?.host || '').trim();
   const cleanProto = String(options?.protocol || 'http').toLowerCase() === 'https' ? 'https' : 'http';
   const port = Number(options?.httpPort ?? options?.webPort) || 8088;
   const authMethod = String(options?.authMethod || 'AUTO').toUpperCase();
@@ -3988,7 +4040,7 @@ async function fetchBioTimeHttpApiServer(options: {
       const datePart = ts.split(' ')[0] || '';
       if (startCutoff && datePart < startCutoff) return null;
       if (endCutoff && datePart > endCutoff) return null;
-      const snVal = String(r.terminal_sn || cleanSerial || 'AEH2223460040').trim().toUpperCase();
+      const snVal = String(r.terminal_sn || cleanSerial || '').trim().toUpperCase();
       const pState = Number(r.punch_state ?? 0);
       const verifyDisp = String(r.verify_type_display || r.verify_type || '').toUpperCase();
       const verifyMode = verifyDisp.includes('FACE') || verifyDisp === '15'
@@ -4071,7 +4123,7 @@ async function inspectBioTimeDb(options?: {
   latency: number;
 }> {
   const start = Date.now();
-  const host = String(options?.host || '192.168.1.29').trim();
+  const host = String(options?.host || '').trim();
   const protocol = String(options?.protocol || 'http').toLowerCase() === 'https' ? 'https' : 'http';
   const rawWebPort = Number(options?.httpPort ?? options?.webPort);
   let webPort = rawWebPort || 8088;
@@ -4276,7 +4328,7 @@ async function syncPunchesFromBioTimeDb(options?: {
   inspection?: any;
 }> {
   const startTime = Date.now();
-  const host = String(options?.host || '192.168.1.29').trim();
+  const host = String(options?.host || '').trim();
   const protocol = String(options?.protocol || 'http').toLowerCase() === 'https' ? 'https' : 'http';
   const rawWebPort = Number(options?.httpPort ?? options?.webPort);
   const webPort = rawWebPort || 8088;
@@ -4476,7 +4528,7 @@ async function downloadRealPunchesOverTcp(
   port: number,
   timeoutMs: number = 4000,
   commKey: number = 0,
-  serialHint: string = 'AEH2223460040'
+  serialHint: string = ''
 ): Promise<{
   success: boolean;
   status_code: 'OFFLINE' | 'PROTOCOL_NO_RESPONSE' | 'AUTH_ERROR' | 'ONLINE_NO_NEW_PUNCHES' | 'PUNCHES_RECEIVED';
@@ -4708,7 +4760,7 @@ const handleDeviceSyncAndDownload = async (req: express.Request, res: express.Re
     return res.status(400).json({ success: false, status_code: 'OFFLINE', message: 'El dispositivo no tiene dirección IP configurada.' });
   }
 
-  const result = await downloadRealPunchesOverTcp(host, port, 3500, commKey, device.serial_number || 'AEH2223460040');
+  const result = await downloadRealPunchesOverTcp(host, port, 3500, commKey, device.serial_number || '');
 
   if (!result.success) {
     const localDevices = readJsonFile<any[]>(DEVICES_FILE, []);
@@ -4792,6 +4844,11 @@ app.post('/api/devices/:id/download-punches', handleDeviceSyncAndDownload);
 
 // POST /api/zkteco/upload-attlog - Importación de marcaciones reales desde USB (1_attlog.dat / CSV / TXT)
 app.post('/api/zkteco/upload-attlog', async (req, res) => {
+  // C1: importar marcaciones solo con rol de gestión (evita marcaciones fabricadas por cualquier usuario).
+  const uploadClaims = getAuthClaims(req);
+  if (!uploadClaims || !hasAnyCanonicalRole([...(uploadClaims.roles || []), uploadClaims.primary_role], MANAGEMENT_ROLES)) {
+    return res.status(403).json({ success: false, message: 'Acceso denegado: solo personal autorizado puede importar marcaciones.' });
+  }
   const { content, filename, serial } = req.body || {};
   const rawText = typeof content === 'string' ? content : (typeof req.body === 'string' ? req.body : '');
 
@@ -4804,7 +4861,7 @@ app.post('/api/zkteco/upload-attlog', async (req, res) => {
 
   const devices = await getLatestDeviceConfig();
   const targetDev = devices.find((d) => d.serial_number === serial) || devices[0];
-  const serialHint = String(serial || targetDev?.serial_number || 'AEH2223460040');
+  const serialHint = String(serial || targetDev?.serial_number || '');
   const parsedPunches = parseZkAttlogText(rawText, serialHint);
 
   if (parsedPunches.length === 0) {
@@ -4821,7 +4878,7 @@ app.post('/api/zkteco/upload-attlog', async (req, res) => {
   });
 
   return res.json({
-    success: true,
+    success: !integration.dbError, // M4: no reportar éxito si falló la grabación
     status_code: integration.dbSaved ? 'PUNCHES_RECEIVED' : 'DB_ERROR',
     total_parsed: parsedPunches.length,
     newly_added: integration.newlyAdded,
@@ -4945,7 +5002,7 @@ app.post('/api/zkteco/biotime/download-punches', async (req, res) => {
 
   const integration = await integrateRealPunchesIntoSystem(apiRes.punches, 'BIOTIME_API', {
     id: dev?.id || 'dev-01',
-    serial: targetSerial || dev?.serial_number || 'AEH2223460040',
+    serial: targetSerial || dev?.serial_number || '',
     name: dev?.name || 'ZKTeco (vía BioTime PRO)',
     ip: effective.host,
   });
@@ -5014,7 +5071,7 @@ app.post('/api/zkteco/biotime/sync', async (req, res) => {
     pgDbName: body.dbName || dev?.biotime_config?.db_name,
     pgUser: body.user || dev?.biotime_config?.db_user,
   });
-  const targetSerial = String(body.serial || dev?.serial_number || 'AEH2223460040').trim();
+  const targetSerial = String(body.serial || dev?.serial_number || '').trim();
 
   const result = await syncPunchesFromBioTimeDb({
     protocol: effective.protocol,
@@ -5150,7 +5207,7 @@ const handleAssignEmployeeToPunch = async (req: express.Request, res: express.Re
   const effectiveMs = Date.parse(effectiveFromIso);
   const updatedPunches: any[] = [];
   const empFullName = normalizePersonName(`${emp.first_name} ${emp.last_name}`);
-  const operatorName = authClaims?.username || String(req.headers['x-user-name'] || req.body?.user_name || 'Operador Autorizado');
+  const operatorName = authClaims?.username || String(req.headers['x-user-name'] || req.body?.user_name || 'desconocido');
   const nowIso = new Date().toISOString();
 
   for (let i = 0; i < rawPunches.length; i++) {
@@ -5215,8 +5272,9 @@ const handleAssignEmployeeToPunch = async (req: express.Request, res: express.Re
       savePunches: (list) => writeJsonFile(RAW_PUNCHES_FILE, list),
       getReglas: () => readJsonFile<ReglasAsistenciaConfig | null>(REGLAS_ASISTENCIA_FILE, null),
       getScheduleForEmployee: getScheduleForEmployeeFromLocal,
+      isDateClosed: (fechaYmd: string) => isPeriodClosed(fechaYmd, readJsonFile<any[]>(CLOSED_PERIODS_FILE, [])),
       appendAudit: appendAuthAudit,
-    }).catch(() => {});
+    }).catch((err: any) => console.error('[PG] Error de sincronización (M4):', err?.message || err));
   }
 
   // Sincronizar también la vinculación temporal (device_sn, pin, vigente_desde) en Usuarios Registrados en Relojes
@@ -5224,7 +5282,7 @@ const handleAssignEmployeeToPunch = async (req: express.Request, res: express.Re
     try {
       const devices = readJsonFile<any[]>(DEVICES_FILE, []);
       const dev = devices.find((d) => d.serial_number === targetSn || d.id === targetPunch?.device_id) || devices[0];
-      const snResolved = String(targetSn || dev?.serial_number || 'AEH2223460040').trim().toUpperCase();
+      const snResolved = String(targetSn || dev?.serial_number || '').trim().toUpperCase();
       const deviceUsers = readJsonFile<TemporalBinding[]>(DEVICE_USERS_FILE, []);
       const history = readJsonFile<DeviceUserChangeLog[]>(DEVICE_USER_HISTORY_FILE, []);
       const operatorRole = authClaims?.primary_role || 'SUPER_ADMIN';
@@ -5397,7 +5455,7 @@ async function queryDeviceUsersFromBioTimeServer(options: {
   message: string;
   error?: string;
 }> {
-  const cleanHost = String(options.host || '192.168.1.29').trim();
+  const cleanHost = String(options.host || '').trim();
   const cleanProto = String(options.protocol || 'http').toLowerCase() === 'https' ? 'https' : 'http';
   const baseWebPort = Number(options.httpPort ?? options.webPort) || 8088;
   const dbPort = Number(options.dbPort) || 7496;
@@ -5764,7 +5822,7 @@ app.post('/api/zkteco/device-users/query', async (req, res) => {
   } = req.body || {};
 
   const authClaims = getAuthClaims(req);
-  const operatorName = authClaims?.username || String(req.body?.user_name || 'Administrador DRAC');
+  const operatorName = authClaims?.username || String(req.body?.user_name || 'desconocido');
   const operatorRole = authClaims?.primary_role || 'SUPER_ADMIN';
 
   const allDevices = await getLatestDeviceConfig(deviceId);
@@ -5790,7 +5848,7 @@ app.post('/api/zkteco/device-users/query', async (req, res) => {
   let needsWebCredentials = false;
 
   for (const dev of targets) {
-    const devSn = String(dev.serial_number || dev.id || 'AEH2223460040').trim().toUpperCase();
+    const devSn = String(dev.serial_number || dev.id || '').trim().toUpperCase();
     let tcpResult: any = { success: false, users: [], message: 'Omitido por modo BioTime' };
 
     if (mode !== 'BIOTIME') {
@@ -5965,7 +6023,7 @@ app.post('/api/zkteco/device-users/link', async (req, res) => {
     });
   }
 
-  const operatorName = authClaims?.username || String(req.body?.user_name || 'Administrador DRAC');
+  const operatorName = authClaims?.username || String(req.body?.user_name || 'desconocido');
   const operatorRole = authClaims?.primary_role || 'SUPER_ADMIN';
   const nowIso = new Date().toISOString();
 
@@ -6222,8 +6280,9 @@ app.post('/api/zkteco/device-users/link', async (req, res) => {
           savePunches: (list) => writeJsonFile(RAW_PUNCHES_FILE, list),
           getReglas: () => readJsonFile<ReglasAsistenciaConfig | null>(REGLAS_ASISTENCIA_FILE, null),
           getScheduleForEmployee: getScheduleForEmployeeFromLocal,
+      isDateClosed: (fechaYmd: string) => isPeriodClosed(fechaYmd, readJsonFile<any[]>(CLOSED_PERIODS_FILE, [])),
           appendAudit: appendAuthAudit,
-        }).catch(() => {});
+        }).catch((err: any) => console.error('[PG] Error de sincronización (M4):', err?.message || err));
 
         logsToAdd.push({
           id: `du_log_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`,
@@ -6364,7 +6423,7 @@ app.post('/api/zkteco/device-users/:id/clock-name', async (req, res) => {
     previous_values: { clock_name: prevClockName },
     new_values: { clock_name: newClockName },
     observation: `Nombre en reloj actualizado manualmente vía TCP por administrador: "${prevClockName || '(vacío)'}" → "${newClockName}".`,
-    operator_name: authClaims?.username || String(req.body?.user_name || 'Administrador DRAC'),
+    operator_name: authClaims?.username || String(req.body?.user_name || 'desconocido'),
     operator_role: userRole,
     created_at: nowIso,
   };
@@ -6461,7 +6520,7 @@ async function runRealSevenStageDiagnosis(params: {
   const cleanIp = String(params.ip || '').trim();
   const targetPort = Number(params.port) || 7496;
   const commKey = Number(params.commKey) || 0;
-  const serial = String(params.serial || 'AEH2223460040').trim().toUpperCase();
+  const serial = String(params.serial || '').trim().toUpperCase();
   const timeoutMs = Number(params.timeoutMs) || 2500;
   const startedAt = Date.now();
 
@@ -6692,7 +6751,7 @@ app.post('/api/zkteco/agent/command', async (req, res) => {
 
   const activeIp = String(params?.ip || targetDev.ip_address || '').trim();
   const devPort = Number(params?.port || targetDev.port || 7496);
-  const cleanSerial = String(params?.serial || targetDev.serial_number || 'AEH2223460040').trim().toUpperCase();
+  const cleanSerial = String(params?.serial || targetDev.serial_number || '').trim().toUpperCase();
   const cleanModel = String(params?.model || targetDev.model || 'ZKTeco G3').trim();
   const commKey = Number(params?.comm_key ?? targetDev.comm_key ?? 0);
 
@@ -6723,7 +6782,7 @@ app.post('/api/zkteco/agent/command', async (req, res) => {
   }
 
   if (command === 'SYNC_BIOTIME') {
-    const btHost = String(params?.host || targetDev?.biotime_config?.db_host || '192.168.1.29').trim();
+    const btHost = String(params?.host || targetDev?.biotime_config?.db_host || '').trim();
     const rawWp = Number(params?.webPort ?? targetDev?.biotime_config?.web_port);
     const btWebPort = rawWp || 8088;
     const btDbPort = Number(params?.dbPort || targetDev?.biotime_config?.db_port || 7496);
@@ -6861,7 +6920,7 @@ async function processAdmsPayload(payload: any, query: any, headers: any, source
   const devices = readJsonFile<any[]>(DEVICES_FILE, []);
   const nowIso = new Date().toISOString();
 
-  const sn = String(query.SN || query.sn || headers['x-zkteco-sn'] || 'AEH2223460040');
+  const sn = String(query.SN || query.sn || headers['x-zkteco-sn'] || '');
 
   // Heartbeat check
   if (!rawText || rawText.trim() === '' || rawText.includes('HEARTBEAT') || query.table === 'options') {
@@ -7207,7 +7266,7 @@ app.post('/api/zkteco/ingest-punches', async (req, res) => {
     const targetDev = devices.find((d) => d.id === device?.id || d.serial_number === device?.serial) || devices[0];
     const integration = await integrateRealPunchesIntoSystem(punches, String(source || 'DIRECT_READ'), {
       id: device?.id || targetDev?.id,
-      serial: device?.serial || targetDev?.serial_number || 'AEH2223460040',
+      serial: device?.serial || targetDev?.serial_number || '',
       name: device?.name || targetDev?.name || 'ZKTeco G3 Sede Central',
       ip: device?.ip || targetDev?.ip_address,
     });
@@ -7304,14 +7363,14 @@ app.post('/api/zkteco/diagnose-pipeline', async (req, res) => {
     ip: targetIp,
     port: targetPort,
     commKey: targetCommKey,
-    serial: dev?.serial_number || 'AEH2223460040',
+    serial: dev?.serial_number || '',
     model: dev?.model || 'ZKTeco G3',
   });
 
   return res.json({
     ...diag,
     device_name: dev ? dev.name : 'ZKTeco G3',
-    serial_number: dev ? dev.serial_number : 'AEH2223460040',
+    serial_number: dev ? dev.serial_number : '',
     ip_address: targetIp,
     port: targetPort,
     timestamp: new Date().toISOString(),
@@ -7394,6 +7453,7 @@ registerMarcacionesRoutes(app, {
   writeReglas: (cfg) => writeJsonFile(REGLAS_ASISTENCIA_FILE, cfg),
   readRejectedAdms: () => readJsonFile<AdmsRejectedEventRecord[]>(ADMS_REJECTED_FILE, []),
   getScheduleForEmployee: getScheduleForEmployeeFromLocal,
+      isDateClosed: (fechaYmd: string) => isPeriodClosed(fechaYmd, readJsonFile<any[]>(CLOSED_PERIODS_FILE, [])),
   appendAudit: appendAuthAudit,
 });
 
@@ -7504,7 +7564,7 @@ async function startServer() {
             payload_bytes: Number(req.headers['content-length'] || 0),
           },
           admsRejectedDevStore
-        ).catch(() => {});
+        ).catch((err: any) => console.error('[PG] Error de sincronización (M4):', err?.message || err));
       },
     });
     const admsServer = http.createServer(admsApp);

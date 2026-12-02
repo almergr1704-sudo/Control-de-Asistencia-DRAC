@@ -96,7 +96,7 @@ export const DevicesModule: React.FC<DevicesModuleProps> = ({
 
   // Dynamic BioTime PRO public config hydrated from Electron IPC / Server API
   const [bioTimeSummary, setBioTimeSummary] = useState<BioTimePublicConfig>({
-    host: '192.168.1.29',
+    host: '',
     httpPort: 8088,
     protocol: 'http',
     authMethod: 'AUTO',
@@ -205,7 +205,7 @@ export const DevicesModule: React.FC<DevicesModuleProps> = ({
   const [formData, setFormData] = useState({
     name: devices[0]?.name || 'ZKTeco G3 Sede Central',
     model: devices[0]?.model || 'ZKTeco G3',
-    serial_number: devices[0]?.serial_number || 'AEH2223460040',
+    serial_number: devices[0]?.serial_number || '',
     ip_address: devices[0]?.ip_address || '192.168.1.198',
     port: devices[0]?.port || 7496,
     netmask: devices[0]?.netmask || '255.255.255.0',
@@ -228,7 +228,7 @@ export const DevicesModule: React.FC<DevicesModuleProps> = ({
     setFormData({
       name: dev.name || 'ZKTeco G3 Sede Central',
       model: dev.model || 'ZKTeco G3',
-      serial_number: dev.serial_number || 'AEH2223460040',
+      serial_number: dev.serial_number || '',
       ip_address: dev.ip_address || '192.168.1.198',
       port: dev.port || 7496,
       netmask: dev.netmask || '255.255.255.0',
@@ -664,7 +664,7 @@ export const DevicesModule: React.FC<DevicesModuleProps> = ({
       device_id_num: Number(newDeviceData.device_id_num) || (devices.length + 1),
       status: newDeviceData.status as any,
       protocol: newDeviceData.protocol as any,
-      dependencia_id: 'dep-01',
+      dependencia_id: (newDeviceData as any).dependencia_id || null,
       dependencia_name: newDeviceData.dependencia_name,
       dependencia_tipo: newDeviceData.dependencia_name.includes('SEDE CENTRAL') ? 'SEDE_CENTRAL' : 'AGENCIA_AGRARIA',
       location_detail: newDeviceData.location_detail.trim() || newDeviceData.dependencia_name,
@@ -678,7 +678,7 @@ export const DevicesModule: React.FC<DevicesModuleProps> = ({
       enrolled_user_count: 0,
       operator_pc: '192.168.1.33',
       push_enabled: true,
-      push_server_address: '192.168.1.29',
+      push_server_address: '',
       push_server_port: 8088,
       push_endpoint: '/iclock/cdata',
       push_protocol: 'HTTP',
@@ -917,7 +917,7 @@ export const DevicesModule: React.FC<DevicesModuleProps> = ({
           targetPort,
           4000,
           dev.model || 'ZKTeco G3',
-          dev.serial_number || 'AEH2223460040',
+          dev.serial_number || '',
           dev.comm_key || 0
         );
 
@@ -969,7 +969,7 @@ export const DevicesModule: React.FC<DevicesModuleProps> = ({
     try {
       savedBt = JSON.parse(localStorage.getItem('drac_biotime_settings') || '{}') || {};
     } catch (_) {}
-    const resolvedHost = bioTimeSummary.host || savedBt.host || selectedDevice?.biotime_config?.db_host || '192.168.1.29';
+    const resolvedHost = bioTimeSummary.host || savedBt.host || selectedDevice?.biotime_config?.db_host || '';
     const rawWebPort = bioTimeSummary.httpPort || savedBt.webPort || selectedDevice?.biotime_config?.web_port;
     const resolvedWebPort = Number(rawWebPort) || 8088;
     const resolvedDbPort = Number(bioTimeSummary.pgPort || savedBt.dbPort || selectedDevice?.biotime_config?.db_port || 7496);
@@ -989,7 +989,7 @@ export const DevicesModule: React.FC<DevicesModuleProps> = ({
           password: savedBt.password || undefined,
           webUser: bioTimeSummary.authUser || savedBt.webUser || undefined,
           webPassword: savedBt.webPassword || undefined,
-          serial: selectedDevice?.serial_number || 'AEH2223460040',
+          serial: selectedDevice?.serial_number || '',
           deviceIp: selectedDevice?.ip_address || devices[0]?.ip_address || '',
           devicePort: selectedDevice?.port || 7496,
         });
@@ -1021,7 +1021,7 @@ export const DevicesModule: React.FC<DevicesModuleProps> = ({
             password: savedBt.password || undefined,
             webUser: bioTimeSummary.authUser || savedBt.webUser || undefined,
             webPassword: savedBt.webPassword || undefined,
-            serial: selectedDevice?.serial_number || devices[0]?.serial_number || 'AEH2223460040',
+            serial: selectedDevice?.serial_number || devices[0]?.serial_number || '',
           }),
         });
         const data = await res.json();
@@ -1052,7 +1052,7 @@ export const DevicesModule: React.FC<DevicesModuleProps> = ({
           currentPort,
           4000,
           selectedDevice?.model || 'ZKTeco G3',
-          selectedDevice?.serial_number || 'AEH2223460040',
+          selectedDevice?.serial_number || '',
           selectedDevice?.comm_key || 0
         );
         const elapsed = Date.now() - start;
@@ -1567,7 +1567,7 @@ export const DevicesModule: React.FC<DevicesModuleProps> = ({
                       <strong className="text-emerald-400 font-semibold">{selectedDevice.ip_address}:{selectedDevice.port || 7496}</strong>
                       <span className="text-slate-600">|</span>
                       <span className="text-slate-500">Por:</span>
-                      <strong className="text-slate-300">{selectedDevice.last_modified_by || 'Administrador DRAC'}</strong>
+                      <strong className="text-slate-300">{selectedDevice.last_modified_by || 'desconocido'}</strong>
                       {selectedDevice.last_modified_at && (
                         <span className="text-slate-500 text-[10px]">
                           ({new Date(selectedDevice.last_modified_at).toLocaleString('es-PE', { timeZone: 'America/Lima' })})
@@ -2173,7 +2173,7 @@ export const DevicesModule: React.FC<DevicesModuleProps> = ({
                       <div className="p-3 bg-[#090A0D] border border-slate-800 rounded-lg space-y-1">
                         <span className="text-[10px] uppercase font-bold text-slate-500 block">Ubicación Física</span>
                         <div className="text-slate-200 text-[11px] truncate" title={selectedDevice.location_detail}>
-                          {selectedDevice.location_detail || 'Sede Central DRAC'}
+                          {selectedDevice.location_detail || ''}
                         </div>
                         <div className="text-[10px] text-slate-500">Cajamarca</div>
                       </div>
@@ -2182,7 +2182,7 @@ export const DevicesModule: React.FC<DevicesModuleProps> = ({
                       <div className="p-3 bg-[#090A0D] border border-slate-800 rounded-lg space-y-1">
                         <span className="text-[10px] uppercase font-bold text-slate-500 block">Servidor BioTime</span>
                         <div className="font-mono text-slate-300 text-[11px]">
-                          <div>Web: {selectedDevice.biotime_config?.db_host || '192.168.1.29'}:{selectedDevice.biotime_config?.web_port || 8088}</div>
+                          <div>Web: {selectedDevice.biotime_config?.db_host || ''}:{selectedDevice.biotime_config?.web_port || 8088}</div>
                           <div>DB: Puerto {selectedDevice.biotime_config?.db_port || 7496}</div>
                         </div>
                       </div>
@@ -2274,7 +2274,7 @@ export const DevicesModule: React.FC<DevicesModuleProps> = ({
                         <span>
                           Última modificación persistente:{' '}
                           <strong className="text-slate-200">
-                            {selectedDevice.last_modified_by || 'Administrador DRAC'}
+                            {selectedDevice.last_modified_by || 'desconocido'}
                           </strong>
                         </span>
                       </div>

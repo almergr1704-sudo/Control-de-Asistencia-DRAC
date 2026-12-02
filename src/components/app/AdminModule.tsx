@@ -870,10 +870,10 @@ export const AdminModule: React.FC<AdminModuleProps> = ({
                                   <div className="text-[10px] text-slate-500">@{emp.username || emp.dni}</div>
                                 </td>
                                 <td className="p-3 text-slate-200">
-                                  {emp.cargo_name || 'Servidor Público'}
+                                  {emp.cargo_name || ''}
                                 </td>
                                 <td className="p-3 text-slate-400">
-                                  <div>{emp.area_name || emp.dependencia_name || 'Sede Central'}</div>
+                                  <div>{emp.area_name || emp.dependencia_name || ''}</div>
                                   <div className="text-[10px] text-slate-500 font-mono">{emp.dependencia_name}</div>
                                 </td>
                                 <td className="p-3">

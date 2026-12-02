@@ -277,7 +277,7 @@ export function reconcileDeviceUsers(params: ReconcileParams): ReconcileResult {
     message = 'Consulta completada.',
   } = params;
 
-  const cleanSn = String(deviceSn || 'AEH2223460040').trim().toUpperCase();
+  const cleanSn = String(deviceSn || '').trim().toUpperCase();
   const nowIso = new Date().toISOString();
   const map = new Map<string, BiometricDeviceUser>();
 

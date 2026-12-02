@@ -1080,10 +1080,10 @@ export const VacationsModule: React.FC<VacationsModuleProps> = ({
                       <div>
                         <span className="text-slate-400 text-[11px] block">Cargo & Régimen:</span>
                         <span className="font-semibold text-slate-200 text-xs mt-0.5 block truncate">
-                          {vac.position || 'Servidor DRAC'}
+                          {vac.position || ''}
                         </span>
                         <span className="text-indigo-400 text-[11px] font-mono font-bold">
-                          {vac.regimen_laboral || 'D.L. 276'} • {vac.condicion_laboral || 'CONTRATADO'}
+                          {vac.regimen_laboral || ''} • {vac.condicion_laboral || 'CONTRATADO'}
                         </span>
                       </div>
 

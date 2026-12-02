@@ -17,7 +17,7 @@ function normalizeEmployeeRecord(t: any): Employee {
     last_name: normLastName,
     apellido_paterno: normPat,
     apellido_materno: normMat,
-    position: normalizeInstitutionalName(t.position || t.cargo_nombre || 'Servidor Público'),
+    position: normalizeInstitutionalName(t.position || t.cargo_nombre || ''),
     dependencia_name: normalizeInstitutionalName(t.dependencia_name || t.dependencia_nombre),
     direccion_organo_name: normalizeInstitutionalName(t.direccion_organo_name || t.direccion_nombre),
     area_name: normalizeInstitutionalName(t.area_name || t.area_nombre),

@@ -129,7 +129,7 @@ export function parseTimestampToUtcMs(rawTs: string): number {
   const s = String(rawTs || '').trim();
   if (!s) return NaN;
   const iso =
-    s.includes('T') || s.endsWith('Z') || /[+-]\d{2}:\d{2}$/.test(s)
+    /(Z|[+-]\d{2}:?\d{2})$/i.test(s) /* A2: solo se respeta la zona si viene explícita; sin zona = hora de Lima */
       ? s
       : `${s.replace(' ', 'T').slice(0, 19)}-05:00`;
   return Date.parse(iso);
@@ -556,6 +556,8 @@ export interface LocalCalculatorDeps {
   getReglas?: () => ReglasAsistenciaConfig | null;
   getScheduleForEmployee?: (employeeId: string, fechaYmd: string) => ShiftScheduleRule | null;
   appendAudit?: (entry: Record<string, any>) => void;
+  /** A5: devuelve true si la fecha pertenece a un periodo cerrado (no se recalcula). */
+  isDateClosed?: (fechaYmd: string) => boolean;
 }
 
 /**
@@ -578,6 +580,13 @@ export async function recalculateAttendanceForPunches(
     if (parts.minutesFromMidnight < 540) {
       const prevFecha = utcMsToLimaParts(ms - 24 * 60 * 60 * 1000).fecha;
       affectedPairs.set(`${p.employee_id}::${prevFecha}`, { employeeId: p.employee_id, fecha: prevFecha });
+    }
+  }
+
+  // A5: nunca recalcular días de periodos cerrados (planilla ya emitida).
+  if (localFallback?.isDateClosed) {
+    for (const [key, pair] of [...affectedPairs.entries()]) {
+      if (localFallback.isDateClosed(pair.fecha)) affectedPairs.delete(key);
     }
   }
 
@@ -660,27 +669,14 @@ export async function recalculateAttendanceForPunches(
                 : null,
             }
           : {
-              horario_id: null,
-              horario_name: 'Jornada Institucional Estándar',
-              turno1: {
-                start_time: '08:00:00',
-                end_time: '13:00:00',
-                window_entry_start: '07:00:00',
-                window_exit_limit: '13:45:00',
-                tolerance_minutes: reglas.tolerancia_entrada_min,
-                tolerance_exit_minutes: reglas.tolerancia_salida_min,
-                is_overnight: false,
-              },
-              turno2: {
-                start_time: '14:30:00',
-                end_time: '17:30:00',
-                window_entry_start: '13:45:00',
-                window_exit_limit: '21:30:00',
-                tolerance_minutes: reglas.tolerancia_entrada_min,
-                tolerance_exit_minutes: reglas.tolerancia_salida_min,
-                is_overnight: false,
-              },
-            };
+          // Sin horario asignado: no se inventa una jornada (regla: no generar datos ficticios).
+          // El motor deja las marcaciones en PENDIENTE_REVISION con motivo SIN_TURNO_ASIGNADO.
+          horario_id: null,
+          horario_name: null,
+          no_shift: true,
+          turno1: null,
+          turno2: null,
+        };
 
         const isOvernight = Boolean(schedule.turno1?.is_overnight || schedule.turno2?.is_overnight);
         const dayStartIso = new Date(limaDateMidnightToUtcMs(fecha)).toISOString();
@@ -809,27 +805,14 @@ export async function recalculateAttendanceForPunches(
       if (!emp) continue;
 
       const schedule: ShiftScheduleRule = localFallback.getScheduleForEmployee?.(employeeId, fecha) || {
-        horario_id: null,
-        horario_name: 'Jornada Institucional Estándar',
-        turno1: {
-          start_time: '08:00:00',
-          end_time: '13:00:00',
-          window_entry_start: '07:00:00',
-          window_exit_limit: '13:45:00',
-          tolerance_minutes: reglas.tolerancia_entrada_min,
-          tolerance_exit_minutes: reglas.tolerancia_salida_min,
-          is_overnight: false,
-        },
-        turno2: {
-          start_time: '14:30:00',
-          end_time: '17:30:00',
-          window_entry_start: '13:45:00',
-          window_exit_limit: '21:30:00',
-          tolerance_minutes: reglas.tolerancia_entrada_min,
-          tolerance_exit_minutes: reglas.tolerancia_salida_min,
-          is_overnight: false,
-        },
-      };
+          // Sin horario asignado: no se inventa una jornada (regla: no generar datos ficticios).
+          // El motor deja las marcaciones en PENDIENTE_REVISION con motivo SIN_TURNO_ASIGNADO.
+          horario_id: null,
+          horario_name: null,
+          no_shift: true,
+          turno1: null,
+          turno2: null,
+        };
 
       const isOvernight = Boolean(schedule.turno1?.is_overnight || schedule.turno2?.is_overnight);
       const dayStartMs = limaDateMidnightToUtcMs(fecha);
@@ -913,14 +896,14 @@ export async function recalculateAttendanceForPunches(
         employee_dni: emp.dni,
         employee_codigo_drac: emp.codigo_trabajador || null,
         employee_name: `${emp.first_name || ''} ${emp.last_name || ''}`.trim(),
-        dependencia_name: normalizeInstitutionalName(emp.dependencia_name || 'Sede Central - DRAC Cajamarca'),
+        dependencia_name: normalizeInstitutionalName(emp.dependencia_name || ''),
         direccion_organo_name: normalizeInstitutionalName(emp.direccion_organo_name || ''),
         area_name: normalizeInstitutionalName(emp.area_name || ''),
         cargo_name: normalizeInstitutionalName(emp.position || emp.cargo || ''),
         fecha,
-        horario_name: schedule.horario_name || 'Jornada Institucional',
-        t1_scheduled_in: schedule.turno1?.start_time.slice(0, 5) || '08:00',
-        t1_scheduled_out: schedule.turno1?.end_time.slice(0, 5) || '13:00',
+        horario_name: schedule.horario_name || null,
+        t1_scheduled_in: schedule.turno1?.start_time.slice(0, 5) || null,
+        t1_scheduled_out: schedule.turno1?.end_time.slice(0, 5) || null,
         t1_real_in: evaluation.t1In || undefined,
         t1_real_out: evaluation.t1Out || undefined,
         t1_tardiness_minutes: evaluation.rawTardinessMinutes,

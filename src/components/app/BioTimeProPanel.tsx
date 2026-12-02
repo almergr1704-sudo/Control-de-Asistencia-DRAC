@@ -97,7 +97,7 @@ export const BioTimeProPanel: React.FC<BioTimeProPanelProps> = ({
   onNavigateToUsers,
   onConfigSaved,
 }) => {
-  const [host, setHost] = useState('192.168.1.29');
+  const [host, setHost] = useState('');
   const [httpPortInput, setHttpPortInput] = useState('8088');
   const [protocol, setProtocol] = useState<BioTimeProtocol>('http');
   const [authMethod, setAuthMethod] = useState<BioTimeAuthMethod>('AUTO');
@@ -151,7 +151,7 @@ export const BioTimeProPanel: React.FC<BioTimeProPanelProps> = ({
 
   const applyLoadedConfig = useCallback((cfg: BioTimePublicConfig) => {
     if (!cfg) return;
-    setHost(cfg.host || '192.168.1.29');
+    setHost(cfg.host || '');
     setHttpPortInput(String(cfg.httpPort || 8088));
     setProtocol(cfg.protocol === 'https' ? 'https' : 'http');
     setAuthMethod(cfg.authMethod || 'AUTO');

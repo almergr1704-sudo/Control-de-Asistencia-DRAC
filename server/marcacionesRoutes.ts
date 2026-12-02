@@ -54,6 +54,7 @@ export interface MarcacionesRoutesDeps {
   writeReglas?: (cfg: ReglasAsistenciaConfig) => void;
   readRejectedAdms?: () => AdmsRejectedEventRecord[];
   getScheduleForEmployee?: (employeeId: string, fechaYmd: string) => ShiftScheduleRule | null;
+  isDateClosed?: (fechaYmd: string) => boolean;
   appendAudit?: (entry: Record<string, any>) => void;
 }
 
@@ -122,7 +123,7 @@ export function normalizeTimestamp(raw: string): string | null {
   const s = String(raw || '').trim();
   if (!s || s.startsWith('0000') || s.startsWith('1970')) return null;
   const parsed = new Date(
-    s.includes('T') || s.endsWith('Z') || /[+-]\d{2}:\d{2}$/.test(s)
+    /(Z|[+-]\d{2}:?\d{2})$/i.test(s) /* A2: solo se respeta la zona si viene explícita; sin zona = hora de Lima */
       ? s
       : s.replace(' ', 'T') + '-05:00'
   );
@@ -392,6 +393,7 @@ export function registerMarcacionesRoutes(app: express.Express, deps: Marcacione
             getAllPunches: deps.readPunches,
             getReglas: deps.readReglas,
             appendAudit: deps.appendAudit,
+        isDateClosed: deps.isDateClosed,
           });
         }
 
@@ -514,6 +516,7 @@ export function registerMarcacionesRoutes(app: express.Express, deps: Marcacione
             getReglas: deps.readReglas,
             getScheduleForEmployee: deps.getScheduleForEmployee,
             appendAudit: deps.appendAudit,
+        isDateClosed: deps.isDateClosed,
           });
         }
       }
