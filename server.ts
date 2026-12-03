@@ -2338,6 +2338,80 @@ async function ensureWorkerAccount(empInput: any): Promise<'created' | 'exists' 
   return created ? 'created' : 'exists';
 }
 
+/**
+ * Restablecer contraseña (solo administradores): vuelve a la contraseña inicial "Drac" + DNI + "!",
+ * obliga a cambiarla en el siguiente ingreso, desbloquea la cuenta y cierra sus sesiones abiertas.
+ * El primer Súper Administrador solo puede ser restablecido por él mismo.
+ */
+app.post('/api/admin/users/:id/reset-password', async (req, res) => {
+  const claims = getAuthClaims(req);
+  if (!claims || !hasAnyCanonicalRole([...(claims.roles || []), claims.primary_role], GLOBAL_ADMIN_ROLES)) {
+    return res.status(403).json({ success: false, message: 'Acceso denegado: solo los administradores restablecen contraseñas.' });
+  }
+  const employees = readJsonFile<any[]>(EMPLOYEES_FILE, []);
+  const target = employees.find((e) => e.id === req.params.id || e.dni === req.params.id);
+  if (!target) return res.status(404).json({ success: false, message: 'Trabajador no encontrado.' });
+  const dni = String(target.dni || '').trim();
+  if (!/^\d{8,15}$/.test(dni)) {
+    return res.status(400).json({ success: false, message: 'El trabajador no tiene un DNI válido; no se puede generar la contraseña inicial.' });
+  }
+  const actor = findActorEmployee(claims, employees);
+  if (isFirstSuperAdmin(target, employees) && (!actor || actor.id !== target.id)) {
+    return res.status(403).json({ success: false, message: 'Solo el primer Súper Administrador puede restablecer su propia contraseña.' });
+  }
+  try {
+    const h = await hashPasswordScrypt(initialWorkerPassword(dni));
+    // Padrón local
+    const fresh = readJsonFile<any[]>(EMPLOYEES_FILE, []);
+    const idx = fresh.findIndex((e) => e.id === target.id);
+    if (idx >= 0) {
+      fresh[idx] = {
+        ...fresh[idx],
+        username: fresh[idx].username || defaultWorkerUsername(fresh[idx], fresh),
+        password_hash: h.packed,
+        password_salt: h.salt,
+        password_change_required: true,
+      };
+      writeJsonFile(EMPLOYEES_FILE, fresh);
+    }
+    // PostgreSQL
+    if (isPostgresConfigured()) {
+      const upd = await pgQuery(
+        `UPDATE usuarios
+            SET password_algo = 'scrypt', password_hash = $1, password_salt = $2, requiere_cambio_password = TRUE,
+                failed_attempts = 0, locked_until = NULL, token_version = COALESCE(token_version, 0) + 1, updated_at = NOW()
+          WHERE trabajador_id = $3 OR lower(username) = lower($4)
+          RETURNING id`,
+        [h.packed, h.salt, target.id, String(target.username || '')]
+      );
+      if (!upd.rows || upd.rows.length === 0) await ensureWorkerAccount(target);
+    }
+    try {
+      const auditLogs = readJsonFile<any[]>(AUDIT_LOGS_FILE, []);
+      auditLogs.unshift({
+        id: `audit-${Date.now()}`,
+        action: 'RESTABLECER_CONTRASENA',
+        entity: 'usuario',
+        entity_id: target.id,
+        target_dni: dni,
+        by: claims.username || claims.sub || null,
+        by_role: claims.primary_role || null,
+        at: new Date().toISOString(),
+      });
+      writeJsonFile(AUDIT_LOGS_FILE, auditLogs.slice(0, 5000));
+    } catch (err: any) {
+      console.error('[AUDIT] No se pudo registrar el restablecimiento:', err?.message || err);
+    }
+    return res.json({
+      success: true,
+      message: 'Contraseña restablecida a la inicial (Drac + DNI + !). Deberá cambiarla al ingresar.',
+    });
+  } catch (err: any) {
+    console.error('[CUENTAS] Error al restablecer contraseña:', err?.message || err);
+    return res.status(500).json({ success: false, message: 'No se pudo restablecer la contraseña.' });
+  }
+});
+
 /** Al iniciar: crea la cuenta de los trabajadores ya registrados que todavía no la tienen. */
 async function backfillWorkerAccounts(): Promise<void> {
   const employees = readJsonFile<any[]>(EMPLOYEES_FILE, []);

@@ -194,6 +194,7 @@ const PERSONAL_VIEWS = [
   'dash_overview',
   'attendance_list',
   'attendance_punches',
+  'attendance_memorandums', // sus memorándums de comisión (solo lectura)
   'papeletas_new',
   'papeletas_my',
   'vacations_new',

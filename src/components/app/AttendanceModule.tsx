@@ -210,7 +210,11 @@ export const AttendanceModule: React.FC<AttendanceModuleProps> = ({
   const [btInspecting, setBtInspecting] = useState(false);
   const [btInspectReport, setBtInspectReport] = useState<any | null>(null);
 
+  // Solo Control de Asistencia y administradores operan el reloj (sincronizar, BioTime, USB, diagnóstico).
+  const canOperateDevices = ['SUPER_ADMIN', 'ADMINISTRADOR_SISTEMA', 'CONTROL_ASISTENCIA'].includes(normalizeRole(activeRole));
+
   useEffect(() => {
+    if (!canOperateDevices) return;
     const applyBt = (cfg: any) => {
       if (!cfg) return;
       if (cfg.host) setBtHost(cfg.host);
@@ -1246,6 +1250,8 @@ export const AttendanceModule: React.FC<AttendanceModuleProps> = ({
         </div>
 
         <div className="flex items-center gap-2 flex-wrap">
+{/* Operaciones con el reloj: solo Control de Asistencia y administradores */}
+{canOperateDevices && (<>
           <button
             onClick={handleManualDeviceSync}
             disabled={deviceSyncing}
@@ -1290,6 +1296,7 @@ export const AttendanceModule: React.FC<AttendanceModuleProps> = ({
             <Upload className="w-3.5 h-3.5" />
             <span>Importar USB</span>
           </button>
+</>)}
 
           {rawPunches.length > 0 && (
             <button
@@ -1312,7 +1319,7 @@ export const AttendanceModule: React.FC<AttendanceModuleProps> = ({
       </div>
 
       {/* Explicit Status Banner */}
-      {actionBanner && (
+      {actionBanner && canOperateDevices && (
         <div
           className={`p-3.5 rounded-xl border text-xs flex items-start justify-between gap-3 ${
             actionBanner.statusCode === 'PUNCHES_RECEIVED'
@@ -1367,6 +1374,8 @@ export const AttendanceModule: React.FC<AttendanceModuleProps> = ({
           <span>Marcaciones Recibidas ({rawPunches.length})</span>
         </button>
 
+{/* Pestañas de gestión de marcaciones: solo Control de Asistencia y administradores */}
+{canOperateDevices && (<>
         <button
           onClick={() => {
             setActiveTab('pending');
@@ -1420,6 +1429,7 @@ export const AttendanceModule: React.FC<AttendanceModuleProps> = ({
           <AlertTriangle className="w-4 h-4" />
           <span>Descartadas (Reglas) ({discardedPunches.length})</span>
         </button>
+{/* fin pestañas de gestión */}</>)}
 
         <button
           onClick={() => {

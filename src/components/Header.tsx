@@ -4,6 +4,7 @@ import {
   RotateCcw,
   ShieldCheck,
   LogOut,
+  KeyRound,
   ChevronDown,
   Database,
   Minus,
@@ -27,6 +28,8 @@ interface HeaderProps {
   currentUser?: Employee | null;
   onOpenProfile: () => void;
   onLogout: () => void;
+  /** Abre directamente el cambio de contraseña (disponible en todos los perfiles). */
+  onChangePassword?: () => void;
   onResetData: () => void;
   onToggleSidebarMobile: () => void;
   isSidebarCollapsed?: boolean;
@@ -40,6 +43,7 @@ export const Header: React.FC<HeaderProps> = ({
   currentUser,
   onOpenProfile,
   onLogout,
+  onChangePassword,
   onResetData,
   onToggleSidebarMobile,
   isSidebarCollapsed = false,
@@ -214,6 +218,18 @@ export const Header: React.FC<HeaderProps> = ({
             <div className="flex items-center gap-2">
               <span className="text-xs text-slate-400 font-mono">Sesión no iniciada</span>
             </div>
+          )}
+
+          {currentUser && onChangePassword && (
+            <button
+              type="button"
+              onClick={onChangePassword}
+              className="p-2 text-slate-400 hover:text-emerald-300 hover:bg-emerald-950/30 border border-transparent hover:border-emerald-800/50 rounded-lg transition-colors flex items-center gap-1.5"
+              title="Cambiar mi contraseña"
+            >
+              <KeyRound className="w-4 h-4 shrink-0" />
+              <span className="hidden lg:inline text-xs font-medium">Cambiar contraseña</span>
+            </button>
           )}
 
           {currentUser && (

@@ -77,6 +77,7 @@ export const App: React.FC = () => {
 
   // Modal States
   const [showProfileModal, setShowProfileModal] = useState<boolean>(false);
+  const [profileInitialTab, setProfileInitialTab] = useState<'DETAILS' | 'PASSWORD'>('DETAILS');
   const [showPasswordChangeModal, setShowPasswordChangeModal] = useState<boolean>(false);
   const [showResetConfirmModal, setShowResetConfirmModal] = useState<boolean>(false);
 
@@ -657,7 +658,8 @@ export const App: React.FC = () => {
         activeRole={activeRole}
         setActiveRole={setActiveRole}
         currentUser={currentUser}
-        onOpenProfile={() => setShowProfileModal(true)}
+        onOpenProfile={() => { setProfileInitialTab('DETAILS'); setShowProfileModal(true); }}
+        onChangePassword={() => { setProfileInitialTab('PASSWORD'); setShowProfileModal(true); }}
         onLogout={handleLogout}
         onResetData={handleResetData}
         onToggleSidebarMobile={() => setIsOpenMobile((prev) => !prev)}
@@ -1309,6 +1311,8 @@ export const App: React.FC = () => {
       {/* Profile & Password Modals */}
       {showProfileModal && currentUser && (
         <UserProfileModal
+          key={profileInitialTab}
+          initialTab={profileInitialTab}
           employee={currentUser}
           activeRole={activeRole}
           onClose={() => setShowProfileModal(false)}

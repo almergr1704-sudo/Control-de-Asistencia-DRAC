@@ -8,6 +8,7 @@ import { EmptyState } from '../common/EmptyState';
 import { hashPassword } from '../../utils/userAuthUtils';
 import { CANONICAL_ROLE_META, CANONICAL_ROLES, getRoleLabel, normalizeRole } from '../../utils/roleUtils';
 import { VIEW_TO_HASH, VIEW_LABELS, isViewAllowedForRole } from '../../utils/router';
+import { apiFetch } from '../../lib/apiClient';
 
 /** Perfiles vigentes (el perfil RRHH fue eliminado). */
 const PERMISSION_MATRIX_ROLES: RoleType[] = ['SUPER_ADMIN', 'ADMINISTRADOR_SISTEMA', 'JEFE_RRHH', 'CONTROL_ASISTENCIA', 'DIRECTOR_DEPENDENCIA', 'JEFE_AREA', 'VIGILANCIA', 'TRABAJADOR'];
@@ -1076,28 +1077,11 @@ export const AdminModule: React.FC<AdminModuleProps> = ({
               </div>
 
               <div className="space-y-1.5">
-                <label className="block font-bold text-slate-200 text-xs">
-                  Nueva Contraseña Temporal
-                </label>
-                <div className="relative">
-                  <input
-                    type={showResetEye ? 'text' : 'password'}
-                    value={resetPasswordValue}
-                    onChange={(e) => {
-                      setResetPasswordValue(e.target.value);
-                      if (resetPasswordError) setResetPasswordError(null);
-                    }}
-                    placeholder="Ingrese nueva contraseña temporal"
-                    className="w-full bg-[#060709] border border-slate-800 rounded-lg pl-3 pr-10 py-2.5 text-xs text-white font-mono focus:border-indigo-500 focus:outline-none"
-                  />
-                  <button
-                    type="button"
-                    onClick={() => setShowResetEye(!showResetEye)}
-                    className="absolute right-3 top-2.5 text-slate-500 hover:text-slate-300"
-                  >
-                    {showResetEye ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
-                  </button>
-                </div>
+                <p className="text-slate-300 leading-relaxed">
+                  La contraseña volverá a la inicial: <strong className="text-white font-mono">Drac + DNI + !</strong>
+                  {selectedEmpForReset.dni ? ` (Drac${selectedEmpForReset.dni}!)` : ''}. El trabajador deberá cambiarla al ingresar;
+                  además se desbloquea la cuenta y se cierran sus sesiones abiertas.
+                </p>
                 {resetPasswordError && (
                   <p className="text-[11px] text-rose-400 font-medium">{resetPasswordError}</p>
                 )}
@@ -1118,25 +1102,20 @@ export const AdminModule: React.FC<AdminModuleProps> = ({
               <button
                 type="button"
                 onClick={async () => {
-                  if (!resetPasswordValue.trim()) {
-                    setResetPasswordError('Por favor ingrese una contraseña temporal válida.');
-                    return;
-                  }
-                  const targetUsername = selectedEmpForReset.username || selectedEmpForReset.dni;
-                  const { hash, salt } = await hashPassword(resetPasswordValue.trim());
-                  if (onEditEmployee) {
-                    onEditEmployee({
-                      ...selectedEmpForReset,
-                      password_hash: hash,
-                      password_salt: salt,
-                      password_change_required: true,
-                      primer_ingreso: 'PENDIENTE',
-                      last_password_change: undefined,
-                    });
-                  }
                   setResetPasswordError(null);
-                  setSelectedEmpForReset(null);
-                  setAdminToast(`Contraseña temporal restablecida para @${targetUsername}. Se solicitará cambio en el próximo ingreso.`);
+                  try {
+                    const res = await apiFetch(`/api/admin/users/${encodeURIComponent(selectedEmpForReset.id)}/reset-password`, { method: 'POST' });
+                    const data: any = await res.json().catch(() => ({}));
+                    if (!res.ok || data?.success === false) {
+                      setResetPasswordError(data?.message || 'No se pudo restablecer la contraseña.');
+                      return;
+                    }
+                    const targetUsername = selectedEmpForReset.username || selectedEmpForReset.dni;
+                    setSelectedEmpForReset(null);
+                    setAdminToast(`Contraseña restablecida para @${targetUsername} (Drac + DNI + !). Deberá cambiarla al ingresar.`);
+                  } catch (err: any) {
+                    setResetPasswordError(err?.message || 'No se pudo conectar con el servidor.');
+                  }
                 }}
                 className="px-4 py-2 bg-amber-600 hover:bg-amber-500 text-white text-xs font-bold rounded-lg flex items-center gap-1.5 shadow-lg shadow-amber-600/20"
               >

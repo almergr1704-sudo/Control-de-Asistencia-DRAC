@@ -32,6 +32,8 @@ interface UserProfileModalProps {
   onClose: () => void;
   onUpdateEmployee: (updated: Employee) => void;
   onRecordAudit: (action: string, details: string) => void;
+  /** Pestaña inicial: datos del perfil o cambio de contraseña. */
+  initialTab?: 'DETAILS' | 'PASSWORD';
 }
 
 export const UserProfileModal: React.FC<UserProfileModalProps> = ({
@@ -40,8 +42,9 @@ export const UserProfileModal: React.FC<UserProfileModalProps> = ({
   onClose,
   onUpdateEmployee,
   onRecordAudit,
+  initialTab = 'DETAILS',
 }) => {
-  const [activeTab, setActiveTab] = useState<'DETAILS' | 'PASSWORD'>('DETAILS');
+  const [activeTab, setActiveTab] = useState<'DETAILS' | 'PASSWORD'>(initialTab);
 
   // Password change state
   const [currentPassword, setCurrentPassword] = useState('');
