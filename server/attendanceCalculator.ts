@@ -60,6 +60,7 @@ export interface ShiftScheduleRule {
   no_shift?: boolean;
   turno1: ShiftTurnRule | null;
   turno2?: ShiftTurnRule | null;
+  working_days?: string[] | null;
 }
 
 export interface PunchCandidateInput {
@@ -547,6 +548,187 @@ export async function getActiveReglasAsistencia(
   return { ...DEFAULT_REGLAS_ASISTENCIA };
 }
 
+// ===========================================================================
+// REGLAS DE ESTADO DIARIO DRAC (faltas, impuntualidad y justificaciones)
+// ===========================================================================
+export type JustificationKind = 'VACATION' | 'LICENSE' | 'COMMISSION' | 'PAPELETA';
+
+export interface DayJustification {
+  kind: JustificationKind;
+  code: string;
+  label: string;
+}
+
+export type DailyEstado =
+  | 'PUNCTUAL'
+  | 'TOLERANCE'
+  | 'LATE'
+  | 'ABSENT'
+  | 'INCOMPLETE'
+  | 'VACATION'
+  | 'LICENSE'
+  | 'COMMISSION'
+  | 'OUTING_PERMISSION'
+  | 'WORK_ON_REST_DAY';
+
+export interface DailyStatusResult {
+  estado: DailyEstado;
+  rawTardinessMinutes: number;
+  netTardinessMinutes: number;
+  tienePapeleta: boolean;
+  papeletaCode: string | null;
+  esVacaciones: boolean;
+  observaciones: string | null;
+}
+
+/** Papeletas que justifican: aprobadas o ya ejecutadas (no pendientes, rechazadas ni anuladas). */
+export const PAPELETA_JUSTIFY_STATUSES = [
+  'APPROVED', 'IN_OUTING', 'COMPLETED', 'AUTORIZADA_JEFE', 'VALIDADA_RRHH',
+  'SALIDA_EFECTUADA', 'RETORNO_REGISTRADO', 'APROBADA', 'EMITIDA',
+];
+/** Vacaciones que justifican: aprobadas por RRHH o en adelante. */
+export const VACATION_JUSTIFY_STATUSES = ['APROBADA_RRHH', 'APROBADA', 'PROGRAMADA', 'EN_CURSO', 'FINALIZADA'];
+/** Encargaturas / memorandos vigentes o cumplidos (no pendientes ni anulados). */
+export const ENCARGATURA_JUSTIFY_STATUSES = ['VIGENTE', 'FINALIZADA'];
+
+const sameWorker = (recId: unknown, recDni: unknown, emp: { id: string; dni: string }) =>
+  (recId && String(recId) === String(emp.id)) || (recDni && emp.dni && String(recDni) === String(emp.dni));
+
+const inRange = (fecha: string, start?: string | null, end?: string | null) =>
+  Boolean(start) && String(start).slice(0, 10) <= fecha && (!end || fecha <= String(end).slice(0, 10));
+
+/**
+ * Busca el documento que justifica la asistencia del trabajador en la fecha.
+ * Prioridad: vacaciones > licencia > comisión de servicios (memorándum) > papeleta.
+ */
+export function findDayJustification(
+  emp: { id: string; dni: string },
+  fecha: string,
+  data: { papeletas?: any[]; vacaciones?: any[]; encargaturas?: any[]; memorandums?: any[] }
+): DayJustification | null {
+  const vac = (data.vacaciones || []).find(
+    (v) => sameWorker(v.employee_id, v.employee_dni, emp) &&
+      VACATION_JUSTIFY_STATUSES.includes(String(v.status || '').toUpperCase()) &&
+      inRange(fecha, v.start_date, v.end_date)
+  );
+  if (vac) return { kind: 'VACATION', code: String(vac.code || vac.id), label: `Vacaciones ${vac.code || ''}`.trim() };
+
+  const encs = (data.encargaturas || []).filter(
+    (e) => sameWorker(e.titular_employee_id, e.titular_dni, emp) &&
+      ENCARGATURA_JUSTIFY_STATUSES.includes(String(e.status || '').toUpperCase()) &&
+      inRange(fecha, e.start_date, e.end_date)
+  );
+  const docLabel = (e: any) => `${e.document_type || 'Documento'} ${e.document_number || ''}`.trim();
+  const encVac = encs.find((e) => String(e.motivo).toUpperCase() === 'VACACIONES');
+  if (encVac) return { kind: 'VACATION', code: String(encVac.document_number || encVac.id), label: `Vacaciones (${docLabel(encVac)})` };
+  const encLic = encs.find((e) => ['LICENCIA', 'PERMISO', 'OTRO'].includes(String(e.motivo).toUpperCase()));
+  if (encLic) return { kind: 'LICENSE', code: String(encLic.document_number || encLic.id), label: `Licencia (${docLabel(encLic)})` };
+  // Memorándum de comisión de servicios (viaje fuera de la sede, en la provincia u otras provincias), registrado por RRHH.
+  const mem = (data.memorandums || []).find(
+    (mm) => sameWorker(mm.employee_id, mm.employee_dni, emp) &&
+      String(mm.status || '').toUpperCase() === 'VIGENTE' &&
+      inRange(fecha, mm.fecha_inicio, mm.fecha_fin)
+  );
+  if (mem) {
+    const ambito = String(mem.ambito || '') === 'OTRA_PROVINCIA' ? 'otra provincia' : 'dentro de la provincia';
+    return {
+      kind: 'COMMISSION',
+      code: String(mem.numero_memorandum || mem.code || mem.id),
+      label: `Comisión de servicios: ${mem.numero_memorandum || mem.code} – ${mem.destino || ''} (${ambito})`.trim(),
+    };
+  }
+  const encCom = encs.find((e) => ['COMISION_SERVICIOS', 'TRABAJO_FUERA_SEDE'].includes(String(e.motivo).toUpperCase()));
+  if (encCom) return { kind: 'COMMISSION', code: String(encCom.document_number || encCom.id), label: `Comisión de servicios (${docLabel(encCom)})` };
+
+  const pap = (data.papeletas || []).find(
+    (pp) => sameWorker(pp.employee_id, pp.employee_dni, emp) &&
+      String(pp.fecha || '').slice(0, 10) === fecha &&
+      PAPELETA_JUSTIFY_STATUSES.includes(String(pp.status || '').toUpperCase())
+  );
+  if (pap) return { kind: 'PAPELETA', code: String(pap.code || pap.id), label: `Papeleta ${pap.code || ''}`.trim() };
+  return null;
+}
+
+const DAY_CODES = ['SUN', 'MON', 'TUE', 'WED', 'THU', 'FRI', 'SAT'];
+
+/** Día laborable según el horario (working_days). Sin días definidos se usa lunes a viernes (valor por defecto del esquema). */
+export function isScheduledWorkingDay(schedule: ShiftScheduleRule, fechaYmd: string): boolean {
+  const configured = Array.isArray(schedule.working_days) && schedule.working_days.length > 0
+    ? schedule.working_days.map((d) => String(d).toUpperCase().slice(0, 3))
+    : ['MON', 'TUE', 'WED', 'THU', 'FRI'];
+  const dow = new Date(`${fechaYmd}T12:00:00-05:00`).getUTCDay();
+  return configured.includes(DAY_CODES[dow]);
+}
+
+/**
+ * Resuelve el estado final del día:
+ *  - Sin marcaciones (jornada concluida): FALTA, salvo documento que lo justifique.
+ *  - Solo entrada o solo salida (jornada concluida): IMPUNTUAL (INCOMPLETE), salvo papeleta.
+ *  - Vacaciones, licencias y comisiones justifican el día completo.
+ *  - La tolerancia se descuenta de la tardanza (cálculo del motor).
+ * Devuelve null cuando todavía no corresponde registrar nada (día en curso sin marcas o día no laborable sin marcas).
+ */
+export function resolveDailyStatus(params: {
+  fecha: string;
+  schedule: ShiftScheduleRule;
+  rules: ReglasAsistenciaConfig;
+  evaluation: DayEvaluationResult;
+  justification: DayJustification | null;
+  nowMs?: number;
+}): DailyStatusResult | null {
+  const { fecha, schedule, rules, evaluation: ev, justification: j } = params;
+  const base = {
+    rawTardinessMinutes: ev.rawTardinessMinutes,
+    netTardinessMinutes: ev.netTardinessMinutes,
+    tienePapeleta: j?.kind === 'PAPELETA',
+    papeletaCode: j?.kind === 'PAPELETA' ? j.code : null,
+    esVacaciones: j?.kind === 'VACATION',
+  };
+  const zero = { rawTardinessMinutes: 0, netTardinessMinutes: 0 };
+  const hasAnyValid = Boolean(ev.t1In || ev.t1Out || ev.t2In || ev.t2Out);
+  const timeState = (): DailyEstado =>
+    ev.estadoAsistencia === 'LATE' ? 'LATE' : ev.estadoAsistencia === 'TOLERANCE' ? 'TOLERANCE' : 'PUNCTUAL';
+
+  if (!isScheduledWorkingDay(schedule, fecha)) {
+    if (!hasAnyValid) return null;
+    return { ...base, ...zero, estado: 'WORK_ON_REST_DAY', observaciones: 'Marcación en día no laborable según su horario' };
+  }
+
+  if (j && j.kind !== 'PAPELETA') {
+    return { ...base, ...zero, estado: j.kind, observaciones: j.label };
+  }
+
+  // ¿Terminó la jornada? (fin del último turno + margen de salida configurado)
+  const t1 = schedule.turno1;
+  const t2 = schedule.turno2;
+  const startMin = toMinutes(t1?.start_time || '00:00');
+  let endMin = toMinutes((t2 || t1)?.end_time || '23:59');
+  if (t1?.is_overnight || t2?.is_overnight || endMin <= startMin) endMin += 1440;
+  const exitAfter = Number(rules.ventanas_default_json?.exit_after_min ?? 240);
+  const closeMs = limaDateMidnightToUtcMs(fecha) + (endMin + exitAfter) * 60000;
+  const dayClosed = (params.nowMs ?? Date.now()) >= closeMs;
+
+  if (!hasAnyValid) {
+    if (!dayClosed) return null;
+    if (j) return { ...base, ...zero, estado: 'OUTING_PERMISSION', observaciones: `Ausencia justificada con ${j.label}` };
+    return { ...base, ...zero, estado: 'ABSENT', observaciones: 'Falta: no registró marcaciones válidas' };
+  }
+
+  const missing: string[] = [];
+  if (!ev.t1In) missing.push('entrada T1');
+  if (!ev.t1Out) missing.push('salida T1');
+  if (t2 && !ev.t2In) missing.push('entrada T2');
+  if (t2 && !ev.t2Out) missing.push('salida T2');
+
+  if (missing.length > 0) {
+    if (!dayClosed) return { ...base, estado: timeState(), observaciones: 'Jornada en curso' };
+    if (j) return { ...base, estado: 'OUTING_PERMISSION', observaciones: `Falta ${missing.join(', ')}; justificado con ${j.label}` };
+    return { ...base, estado: 'INCOMPLETE', observaciones: `Impuntual: falta ${missing.join(', ')}` };
+  }
+
+  return { ...base, estado: timeState(), observaciones: j ? `Con ${j.label}` : null };
+}
+
 export interface LocalCalculatorDeps {
   getEmployees: () => any[];
   getAttendance: () => any[];
@@ -558,6 +740,49 @@ export interface LocalCalculatorDeps {
   appendAudit?: (entry: Record<string, any>) => void;
   /** A5: devuelve true si la fecha pertenece a un periodo cerrado (no se recalcula). */
   isDateClosed?: (fechaYmd: string) => boolean;
+  /** Documento que justifica el día (papeleta, vacaciones, licencia, comisión). */
+  getJustification?: (emp: { id: string; dni: string }, fechaYmd: string) => DayJustification | null;
+}
+
+/**
+ * Los trabajadores se registran desde la pantalla en el almacenamiento JSON; en modo PostgreSQL
+ * se copian a la tabla trabajadores la primera vez que se calcula su asistencia (sin inventar datos).
+ */
+async function ensureTrabajadorInPostgres(employeeId: string, deps?: LocalCalculatorDeps): Promise<void> {
+  const exists = await pgQuery<{ id: string }>('SELECT id FROM trabajadores WHERE id = $1 LIMIT 1', [employeeId]);
+  if (exists.rows.length > 0 || !deps) return;
+  const emp: any = deps.getEmployees().find((e: any) => String(e.id) === String(employeeId));
+  if (!emp || !emp.dni) return;
+  const nombres = String(emp.first_name || '').trim() || String(emp.dni);
+  const paterno = String(emp.apellido_paterno || emp.last_name || '').trim();
+  await pgQuery(
+    `INSERT INTO trabajadores (id, codigo_drac, dni, nombres, apellido_paterno, apellido_materno, email, cargo_nombre, regimen_laboral, condicion_laboral)
+     VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)
+     ON CONFLICT (id) DO NOTHING`,
+    [
+      String(emp.id),
+      String(emp.codigo_trabajador || emp.dni),
+      String(emp.dni),
+      nombres,
+      paterno,
+      String(emp.apellido_materno || ''),
+      emp.email || null,
+      emp.position || emp.cargo || null,
+      emp.regimen_laboral || null,
+      emp.condicion_laboral || null,
+    ]
+  );
+}
+
+/**
+ * Consolida días completos (con o sin marcaciones) para generar faltas,
+ * impuntualidades y justificaciones. Respeta periodos cerrados.
+ */
+export async function consolidateAttendanceDays(
+  pairs: Array<{ employeeId: string; fecha: string }>,
+  localFallback?: LocalCalculatorDeps
+): Promise<number> {
+  return recalculateAttendanceForPunches([], localFallback, pairs);
 }
 
 /**
@@ -566,7 +791,8 @@ export interface LocalCalculatorDeps {
  */
 export async function recalculateAttendanceForPunches(
   punches: AttendancePunchInput[],
-  localFallback?: LocalCalculatorDeps
+  localFallback?: LocalCalculatorDeps,
+  extraPairs: Array<{ employeeId: string; fecha: string }> = []
 ): Promise<number> {
   const affectedPairs = new Map<string, { employeeId: string; fecha: string }>();
 
@@ -581,6 +807,11 @@ export async function recalculateAttendanceForPunches(
       const prevFecha = utcMsToLimaParts(ms - 24 * 60 * 60 * 1000).fecha;
       affectedPairs.set(`${p.employee_id}::${prevFecha}`, { employeeId: p.employee_id, fecha: prevFecha });
     }
+  }
+
+  // Días a consolidar aunque no tengan marcaciones (faltas / justificaciones).
+  for (const pair of extraPairs) {
+    if (pair.employeeId && pair.fecha) affectedPairs.set(`${pair.employeeId}::${pair.fecha}`, pair);
   }
 
   // A5: nunca recalcular días de periodos cerrados (planilla ya emitida).
@@ -598,6 +829,7 @@ export async function recalculateAttendanceForPunches(
   if (isPostgresConfigured()) {
     for (const { employeeId, fecha } of affectedPairs.values()) {
       try {
+        await ensureTrabajadorInPostgres(employeeId, localFallback);
         const empRes = await pgQuery(
           `SELECT t.id, t.dni, t.codigo_drac,
                   d.nombre AS dependencia_nombre,
@@ -627,7 +859,8 @@ export async function recalculateAttendanceForPunches(
                   t2.window_entry_start AS t2_win_in, t2.window_exit_limit AS t2_win_out,
                   COALESCE(t2.tolerancia_minutos, $3) AS t2_tol,
                   COALESCE(t2.tolerancia_salida_minutos, $4) AS t2_tol_out,
-                  COALESCE(t2.is_overnight, FALSE) AS t2_overnight
+                  COALESCE(t2.is_overnight, FALSE) AS t2_overnight,
+                h.working_days
            FROM asignacion_horarios ah
            JOIN horarios h ON h.id = ah.horario_id
            LEFT JOIN turnos t1 ON t1.id = h.turno1_id
@@ -635,7 +868,8 @@ export async function recalculateAttendanceForPunches(
            WHERE ah.trabajador_id = $1
              AND ah.fecha_inicio <= $2::date
              AND (ah.fecha_fin IS NULL OR ah.fecha_fin >= $2::date)
-           ORDER BY ah.fecha_inicio DESC
+             AND COALESCE(ah.activo, TRUE) = TRUE
+        ORDER BY ah.fecha_inicio DESC
            LIMIT 1`,
           [employeeId, fecha, reglas.tolerancia_entrada_min, reglas.tolerancia_salida_min]
         );
@@ -645,6 +879,7 @@ export async function recalculateAttendanceForPunches(
           ? {
               horario_id: rowSch.horario_id,
               horario_name: rowSch.horario_name,
+            working_days: Array.isArray(rowSch.working_days) ? rowSch.working_days : null,
               turno1: rowSch.t1_in
                 ? {
                     start_time: String(rowSch.t1_in).slice(0, 8),
@@ -701,7 +936,7 @@ export async function recalculateAttendanceForPunches(
           [employeeId, dayStartIso, dayEndIso]
         );
 
-        if (dayPunchesRes.rows.length === 0) continue;
+        if (dayPunchesRes.rows.length === 0 && schedule.no_shift) continue;
 
         const evaluation = evaluateDayPunchesValidity(fecha, dayPunchesRes.rows, schedule, reglas);
 
@@ -737,7 +972,12 @@ export async function recalculateAttendanceForPunches(
           });
         }
 
-        if (!evaluation.t1In && !evaluation.t2In) continue;
+        if (schedule.no_shift) continue;
+
+        const justification =
+          localFallback?.getJustification?.({ id: employeeId, dni: String(emp.dni || '') }, fecha) || null;
+        const daily = resolveDailyStatus({ fecha, schedule, rules: reglas, evaluation, justification });
+        if (!daily) continue;
 
         const attId = `att-${employeeId}-${fecha}`;
         await pgQuery(
@@ -745,13 +985,15 @@ export async function recalculateAttendanceForPunches(
              id, trabajador_id, dni, codigo_drac, dependencia_nombre, direccion_nombre,
              area_nombre, cargo_nombre, fecha, horario_id, t1_ingreso, t1_salida,
              t2_ingreso, t2_salida, minutos_tardanza, minutos_tardanza_neto,
-             horas_efectivas, estado, updated_by_origin, updated_at
+             horas_efectivas, estado, tiene_papeleta, es_dia_vacaciones, observaciones,
+             updated_by_origin, updated_at
            )
            VALUES (
              $1, $2, $3, $4, $5, $6,
              $7, $8, $9::date, $10, $11::time, $12::time,
              $13::time, $14::time, $15, $16,
-             $17, $18, 'SERVER', CURRENT_TIMESTAMP
+             $17, $18, $19, $20, $21,
+             'SERVER', CURRENT_TIMESTAMP
            )
            ON CONFLICT (trabajador_id, fecha) DO UPDATE SET
              t1_ingreso = EXCLUDED.t1_ingreso,
@@ -761,7 +1003,10 @@ export async function recalculateAttendanceForPunches(
              minutos_tardanza = EXCLUDED.minutos_tardanza,
              minutos_tardanza_neto = EXCLUDED.minutos_tardanza_neto,
              horas_efectivas = EXCLUDED.horas_efectivas,
-             estado = CASE WHEN asistencias.es_dia_vacaciones THEN asistencias.estado ELSE EXCLUDED.estado END,
+             estado = EXCLUDED.estado,
+             tiene_papeleta = EXCLUDED.tiene_papeleta,
+             es_dia_vacaciones = EXCLUDED.es_dia_vacaciones,
+             observaciones = EXCLUDED.observaciones,
              record_version = asistencias.record_version + 1,
              updated_at = CURRENT_TIMESTAMP`,
           [
@@ -779,10 +1024,13 @@ export async function recalculateAttendanceForPunches(
             evaluation.t1Out,
             evaluation.t2In,
             evaluation.t2Out,
-            evaluation.rawTardinessMinutes,
-            evaluation.netTardinessMinutes,
+            daily.rawTardinessMinutes,
+            daily.netTardinessMinutes,
             evaluation.effectiveHours,
-            evaluation.estadoAsistencia === 'LATE' ? 'TARDINESS' : 'PUNCTUAL',
+            daily.estado,
+            daily.tienePapeleta,
+            daily.esVacaciones,
+            daily.observaciones,
           ]
         );
         recalculated += 1;
@@ -827,7 +1075,7 @@ export async function recalculateAttendanceForPunches(
         return p.fecha === fecha || String(p.timestamp || '').startsWith(fecha);
       });
 
-      if (dayPunches.length === 0) continue;
+      if (dayPunches.length === 0 && schedule.no_shift) continue;
 
       const evaluation = evaluateDayPunchesValidity(fecha, dayPunches, schedule, reglas);
       const evalById = new Map(evaluation.evaluatedPunches.map((ev) => [ev.id, ev]));
@@ -885,7 +1133,12 @@ export async function recalculateAttendanceForPunches(
         });
       }
 
-      if (!evaluation.t1In && !evaluation.t2In) continue;
+      if (schedule.no_shift) continue;
+
+    const justification =
+      localFallback.getJustification?.({ id: String(emp.id), dni: String(emp.dni || '') }, fecha) || null;
+    const daily = resolveDailyStatus({ fecha, schedule, rules: reglas, evaluation, justification });
+    if (!daily) continue;
 
       const attId = `att-${employeeId}-${fecha}`;
       const idx = attendance.findIndex((a) => a.employee_id === employeeId && a.fecha === fecha);
@@ -911,11 +1164,15 @@ export async function recalculateAttendanceForPunches(
         t2_scheduled_out: schedule.turno2?.end_time.slice(0, 5),
         t2_real_in: evaluation.t2In || undefined,
         t2_real_out: evaluation.t2Out || undefined,
-        total_tardiness_minutes: evaluation.rawTardinessMinutes,
+        total_tardiness_minutes: daily.rawTardinessMinutes,
         tolerance_applied_minutes: reglas.tolerancia_entrada_min,
-        net_tardiness_minutes: evaluation.netTardinessMinutes,
+        net_tardiness_minutes: daily.netTardinessMinutes,
         total_effective_hours: evaluation.effectiveHours,
-        status: evaluation.netTardinessMinutes > 0 ? 'TARDINESS' : 'PUNCTUAL',
+        status: daily.estado,
+      has_papeleta: daily.tienePapeleta,
+      papeleta_code: daily.papeletaCode,
+      is_vacation_day: daily.esVacaciones,
+      observations: daily.observaciones,
         updated_at: nowIso,
       };
 

@@ -22,6 +22,7 @@ export const VIEW_TO_HASH: Record<string, string> = {
   attendance_punches: '#/marcaciones',
   attendance_incidents: '#/incidencias',
   attendance_corrections: '#/asistencia/correcciones',
+  attendance_memorandums: '#/asistencia/memorandums',
   devices_list: '#/biometricos/dispositivos',
   devices_biotime: '#/biometricos/biotime-pro',
   devices_users: '#/biometricos/usuarios-relojes',
@@ -86,6 +87,7 @@ export const VIEW_TO_GROUP: Record<string, string> = {
   attendance_punches: 'attendance',
   attendance_incidents: 'attendance',
   attendance_corrections: 'attendance',
+  attendance_memorandums: 'attendance',
   devices_list: 'devices',
   devices_biotime: 'devices',
   devices_users: 'devices',
@@ -121,97 +123,84 @@ export const VIEW_TO_GROUP: Record<string, string> = {
   config_system: 'config',
 };
 
+// ---------------------------------------------------------------------------
+// TABLA CENTRAL DE PERMISOS POR PERFIL (dic-2026)
+// Se aplica al menú y a la navegación por enlace (#/...). El servidor aplica la misma
+// política en la API (server/roles.ts + middleware /api), filtrando los datos por perfil activo.
+// ---------------------------------------------------------------------------
+const ALL_VIEWS = Object.keys(VIEW_TO_HASH);
+const byPrefix = (...prefixes: string[]) => ALL_VIEWS.filter((v) => prefixes.some((p) => v.startsWith(p)));
+
+/** Información personal: su asistencia, marcaciones, papeletas, vacaciones y reportes propios. */
+const PERSONAL_VIEWS = [
+  'dash_overview',
+  'attendance_list',
+  'attendance_punches',
+  'papeletas_new',
+  'papeletas_my',
+  'vacations_new',
+  'vacations_requests',
+  'vacations_my',
+  'vacations_history',
+  ...byPrefix('reports_'),
+];
+
+/** Visto bueno (paso de jefatura). */
+const BOSS_APPROVAL_VIEWS = [
+  'papeletas_pending',
+  'papeletas_approved',
+  'papeletas_history',
+  'vacations_requests',
+  'vacations_approvals',
+  'vacations_history',
+];
+
+export const PROFILE_VIEW_PERMISSIONS: Record<string, readonly string[]> = {
+  // Acceso a todo el sistema.
+  SUPER_ADMIN: [...ALL_VIEWS, 'architecture', 'rbac', 'state_machine', 'zkteco_spec', 'api_docs'],
+  ADMINISTRADOR_SISTEMA: [...ALL_VIEWS, 'architecture', 'rbac', 'state_machine', 'zkteco_spec', 'api_docs'],
+  // Solo lectura de todo el personal + visto bueno de papeletas/vacaciones de todo el personal.
+  JEFE_RRHH: [
+    ...PERSONAL_VIEWS,
+    ...BOSS_APPROVAL_VIEWS,
+    'personnel_list',
+    'personnel_history',
+    'personnel_encargaturas',
+    'shifts_turnos',
+    'shifts_horarios',
+    'shifts_assign',
+    'attendance_incidents',
+    'attendance_memorandums',
+  ],
+  // Gestión operativa: personal, horarios, memorándums, encargaturas, correcciones, cierres,
+  // biométricos y reportes. Ve la asistencia de todo el personal. No aprueba. No toca Organización.
+  CONTROL_ASISTENCIA: [
+    ...PERSONAL_VIEWS,
+    ...byPrefix('personnel_', 'shifts_', 'attendance_', 'devices_', 'reports_'),
+    'papeletas_history',
+  ],
+  // Jefes: solo el personal de su oficina (el servidor filtra los datos).
+  DIRECTOR_DEPENDENCIA: [...PERSONAL_VIEWS, ...BOSS_APPROVAL_VIEWS, 'personnel_list'],
+  JEFE_AREA: [...PERSONAL_VIEWS, ...BOSS_APPROVAL_VIEWS, 'personnel_list'],
+  // Vigilancia: su perfil personal, salidas/retornos en garita e historial de papeletas aprobadas.
+  VIGILANCIA: [...PERSONAL_VIEWS, ...byPrefix('security_'), 'papeletas_history'],
+  // Trabajador: solo su información.
+  TRABAJADOR: PERSONAL_VIEWS,
+};
+
+/** Un trabajador con encargatura vigente de jefatura ve y aprueba a ese equipo solo durante la vigencia. */
+let temporaryBossContext = false;
+export function setTemporaryBossContext(isEncargadoVigente: boolean): void {
+  temporaryBossContext = Boolean(isEncargadoVigente);
+}
+
 export function isViewAllowedForRole(viewId: string, rawRole: RoleType): boolean {
   const role = normalizeRole(rawRole);
-
-  // 1. SUPER_ADMIN, ADMINISTRADOR_SISTEMA y RRHH - Acceso Completo
-  if (role === 'SUPER_ADMIN' || role === 'ADMINISTRADOR_SISTEMA' || role === 'RRHH') {
+  const allowed = PROFILE_VIEW_PERMISSIONS[role] || PROFILE_VIEW_PERMISSIONS.TRABAJADOR;
+  if (allowed.includes(viewId)) return true;
+  if (temporaryBossContext && role === 'TRABAJADOR' && (BOSS_APPROVAL_VIEWS.includes(viewId) || viewId === 'personnel_list')) {
     return true;
   }
-
-  // 2. TRABAJADOR - Exclusivamente datos y trámites propios
-  if (role === 'TRABAJADOR') {
-    return (
-      viewId === 'dash_overview' ||
-      viewId === 'attendance_list' ||
-      viewId === 'attendance_punches' ||
-      viewId === 'vacations_new' ||
-      viewId === 'vacations_requests' ||
-      viewId === 'vacations_my' ||
-      viewId === 'vacations_history' ||
-      viewId === 'papeletas_new' ||
-      viewId === 'papeletas_my' ||
-      viewId === 'papeletas_history'
-    );
-  }
-
-  // 3. JEFE_AREA - Gestión operativa de su equipo directo (sin módulos administrativos)
-  if (role === 'JEFE_AREA') {
-    return (
-      viewId === 'dash_overview' ||
-      viewId === 'attendance_list' ||
-      viewId === 'attendance_punches' ||
-      viewId === 'vacations_new' ||
-      viewId === 'vacations_requests' ||
-      viewId === 'vacations_my' ||
-      viewId === 'vacations_approvals' ||
-      viewId === 'vacations_history' ||
-      viewId === 'papeletas_new' ||
-      viewId === 'papeletas_my' ||
-      viewId === 'papeletas_pending' ||
-      viewId === 'papeletas_approved' ||
-      viewId === 'papeletas_history' ||
-      viewId === 'reports_attendance' ||
-      viewId === 'reports_papeletas' ||
-      viewId === 'reports_vacations'
-    );
-  }
-
-  // 4. JEFE_RRHH
-  if (role === 'JEFE_RRHH') {
-    return (
-      !viewId.startsWith('admin_') &&
-      viewId !== 'config_system' &&
-      !viewId.startsWith('devices_')
-    );
-  }
-
-  // 5. VIGILANCIA (GARITA)
-  if (role === 'VIGILANCIA') {
-    return (
-      viewId === 'dash_overview' ||
-      viewId.startsWith('security_') ||
-      viewId === 'attendance_list'
-    );
-  }
-
-  // 6. DIRECTOR_DEPENDENCIA
-  if (role === 'DIRECTOR_DEPENDENCIA') {
-    return (
-      viewId === 'dash_overview' ||
-      viewId === 'attendance_list' ||
-      viewId === 'attendance_punches' ||
-      viewId === 'vacations_requests' ||
-      viewId === 'vacations_approvals' ||
-      viewId === 'vacations_history' ||
-      viewId === 'papeletas_new' ||
-      viewId === 'papeletas_my' ||
-      viewId === 'papeletas_pending' ||
-      viewId === 'papeletas_approved' ||
-      viewId === 'papeletas_history' ||
-      viewId.startsWith('reports_')
-    );
-  }
-
-  // 7. CONTROL_ASISTENCIA
-  if (role === 'CONTROL_ASISTENCIA') {
-    return (
-      !viewId.startsWith('admin_') &&
-      viewId !== 'config_system' &&
-      !viewId.startsWith('org_')
-    );
-  }
-
   return false;
 }
 

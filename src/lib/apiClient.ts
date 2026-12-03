@@ -10,6 +10,11 @@ import { normalizeRole, normalizeRoleList } from '../utils/roleUtils';
  */
 
 let inMemoryAccessToken: string | null = null;
+/** Perfil activo elegido al ingresar; el servidor aplica solo este perfil (cabecera X-Active-Role). */
+let inMemoryActiveRole: string | null = null;
+export function setActiveRoleForApi(role: string | null | undefined): void {
+  inMemoryActiveRole = role ? String(role) : null;
+}
 let refreshInFlight: Promise<RefreshSessionResult> | null = null;
 
 export interface HealthStatus {
@@ -137,6 +142,9 @@ export async function apiFetch(path: string, options: ApiFetchOptions = {}): Pro
     const h = new Headers(customHeaders || {});
     if (!h.has('X-Requested-With')) {
       h.set('X-Requested-With', 'DRAC-Client');
+    }
+    if (inMemoryActiveRole && !h.has('X-Active-Role')) {
+      h.set('X-Active-Role', inMemoryActiveRole);
     }
     if (!h.has('X-App-Origin')) {
       h.set('X-App-Origin', getAppOrigin());

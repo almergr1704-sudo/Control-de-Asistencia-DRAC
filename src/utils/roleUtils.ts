@@ -4,7 +4,6 @@ export const CANONICAL_ROLES: readonly RoleType[] = [
   'SUPER_ADMIN',
   'ADMINISTRADOR_SISTEMA',
   'JEFE_RRHH',
-  'RRHH',
   'DIRECTOR_DEPENDENCIA',
   'JEFE_AREA',
   'CONTROL_ASISTENCIA',
@@ -17,8 +16,9 @@ const LEGACY_TO_CANONICAL_ROLE: Record<string, RoleType> = {
   ADMIN_GENERAL: 'SUPER_ADMIN',
   ADMINISTRADOR_SISTEMA: 'ADMINISTRADOR_SISTEMA',
   JEFE_RRHH: 'JEFE_RRHH',
-  RRHH: 'RRHH',
-  HR_ADMIN: 'RRHH',
+  // Perfil RRHH eliminado (dic-2026): sus usuarios quedan como TRABAJADOR.
+  RRHH: 'TRABAJADOR',
+  HR_ADMIN: 'TRABAJADOR',
   DIRECTOR_DEPENDENCIA: 'DIRECTOR_DEPENDENCIA',
   DIRECTOR_GENERAL: 'DIRECTOR_DEPENDENCIA',
   JEFE_AREA: 'JEFE_AREA',
@@ -57,16 +57,25 @@ export function isSuperOrSystemAdmin(role?: RoleType | string | null): boolean {
   return norm === 'SUPER_ADMIN' || norm === 'ADMINISTRADOR_SISTEMA';
 }
 
+/** Administración institucional (estructura, usuarios, perfiles): solo administradores. */
 export function isHrAdminRole(role?: RoleType | string | null): boolean {
   const norm = normalizeRole(role);
-  return (
-    norm === 'SUPER_ADMIN' ||
-    norm === 'ADMINISTRADOR_SISTEMA' ||
-    norm === 'JEFE_RRHH' ||
-    norm === 'RRHH'
-  );
+  return norm === 'SUPER_ADMIN' || norm === 'ADMINISTRADOR_SISTEMA';
 }
 
+/** Segundo visto bueno (RRHH) de papeletas y vacaciones de todo el personal. */
+export function isHrApproverRole(role?: RoleType | string | null): boolean {
+  const norm = normalizeRole(role);
+  return norm === 'SUPER_ADMIN' || norm === 'ADMINISTRADOR_SISTEMA' || norm === 'JEFE_RRHH';
+}
+
+/** Ven la información de todo el personal (la Jefa de RRHH en solo lectura). */
+export function canViewAllPersonnel(role?: RoleType | string | null): boolean {
+  const norm = normalizeRole(role);
+  return isHrApproverRole(norm) || norm === 'CONTROL_ASISTENCIA';
+}
+
+/** Gestión operativa (registrar/editar personal, horarios, memorándums, encargaturas, correcciones). La Jefa de RRHH es solo lectura. */
 export function isHrOrAttendanceRole(role?: RoleType | string | null): boolean {
   const norm = normalizeRole(role);
   return isHrAdminRole(norm) || norm === 'CONTROL_ASISTENCIA';

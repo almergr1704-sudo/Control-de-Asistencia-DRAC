@@ -55,6 +55,7 @@ export interface MarcacionesRoutesDeps {
   readRejectedAdms?: () => AdmsRejectedEventRecord[];
   getScheduleForEmployee?: (employeeId: string, fechaYmd: string) => ShiftScheduleRule | null;
   isDateClosed?: (fechaYmd: string) => boolean;
+  getJustification?: (emp: { id: string; dni: string }, fechaYmd: string) => any;
   appendAudit?: (entry: Record<string, any>) => void;
 }
 
@@ -394,6 +395,7 @@ export function registerMarcacionesRoutes(app: express.Express, deps: Marcacione
             getReglas: deps.readReglas,
             appendAudit: deps.appendAudit,
         isDateClosed: deps.isDateClosed,
+        getJustification: deps.getJustification,
           });
         }
 
@@ -517,6 +519,7 @@ export function registerMarcacionesRoutes(app: express.Express, deps: Marcacione
             getScheduleForEmployee: deps.getScheduleForEmployee,
             appendAudit: deps.appendAudit,
         isDateClosed: deps.isDateClosed,
+        getJustification: deps.getJustification,
           });
         }
       }

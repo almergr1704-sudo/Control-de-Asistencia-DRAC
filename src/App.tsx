@@ -31,6 +31,7 @@ import { OperationalDashboard } from './components/app/OperationalDashboard';
 import { OrgPersonnelModule } from './components/app/OrgPersonnelModule';
 import { ShiftsSchedulesModule } from './components/app/ShiftsSchedulesModule';
 import { AttendanceModule } from './components/app/AttendanceModule';
+import { MemorandumsModule } from './components/app/MemorandumsModule';
 import { DevicesModule } from './components/app/DevicesModule';
 import { VacationsModule } from './components/app/VacationsModule';
 import { PapeletasModule } from './components/app/PapeletasModule';
@@ -46,15 +47,16 @@ import { ApiConsole } from './components/ApiConsole';
 
 import { attendanceService } from './services/attendanceService';
 import { restoreAuthSession, logoutUser } from './services/authService';
-import { apiFetch, fetchServerHealth, HealthStatus } from './lib/apiClient';
+import { apiFetch, fetchServerHealth, HealthStatus, setActiveRoleForApi } from './lib/apiClient';
 import { useRealtime, deduplicatePunches, RealtimeWsEvent } from './hooks/useRealtime';
-import { VIEW_TO_HASH, HASH_TO_VIEW } from './utils/router';
+import { VIEW_TO_HASH, HASH_TO_VIEW, setTemporaryBossContext, isViewAllowedForRole } from './utils/router';
+import { getActiveEncargaturasForUser } from './utils/encargaturaUtils';
 import { normalizePersonName, normalizeInstitutionalName, normalizeText } from './utils/nameUtils';
 import { normalizeRole, normalizeRoleList } from './utils/roleUtils';
 
 export const App: React.FC = () => {
   // Navigation & View Routing State
-  const [activeView, setActiveView] = useState<string>(() => {
+  const [activeViewState, setActiveView] = useState<string>(() => {
     if (typeof window !== 'undefined' && window.location.hash) {
       const matched = HASH_TO_VIEW[window.location.hash];
       if (matched) return matched;
@@ -69,7 +71,14 @@ export const App: React.FC = () => {
   const [serverHealth, setServerHealth] = useState<HealthStatus | null>(null);
   const [employees, setEmployees] = useState<Employee[]>([]);
   const [currentUser, setCurrentUser] = useState<Employee | null>(null);
-  const [activeRole, setActiveRole] = useState<RoleType>('TRABAJADOR');
+  const [activeRole, setActiveRoleState] = useState<RoleType>('TRABAJADOR');
+  // Toda petición al servidor lleva el perfil activo; el servidor aplica solo ese perfil.
+  const setActiveRole = (role: RoleType) => {
+    setActiveRoleForApi(role);
+    setActiveRoleState(role);
+  };
+  // Bloqueo por enlace: una vista que no corresponde al perfil activo nunca se muestra.
+  const activeView = isViewAllowedForRole(activeViewState, activeRole) ? activeViewState : 'dash_overview';
 
   // Modal States
   const [showProfileModal, setShowProfileModal] = useState<boolean>(false);
@@ -91,6 +100,15 @@ export const App: React.FC = () => {
   const [papeletaAudits] = useState<PapeletaAudit[]>([]);
   const [vacaciones, setVacaciones] = useState<Vacacion[]>([]);
   const [encargaturas, setEncargaturas] = useState<Encargatura[]>([]);
+  // Encargatura vigente de jefatura: habilita (solo durante la vigencia) las vistas de visto bueno del equipo.
+  setTemporaryBossContext(
+    Boolean(currentUser?.dni) &&
+      getActiveEncargaturasForUser(
+        String(currentUser?.dni || ''),
+        encargaturas,
+        new Date(Date.now() - 5 * 60 * 60 * 1000).toISOString().slice(0, 10)
+      ).length > 0
+  );
   const [auditLogs, setAuditLogs] = useState<AuditLog[]>([]);
   const [assignmentHistory] = useState<EmployeeAssignmentHistory[]>([]);
 
@@ -125,6 +143,13 @@ export const App: React.FC = () => {
     window.addEventListener('hashchange', handleHashChange);
     return () => window.removeEventListener('hashchange', handleHashChange);
   }, []);
+
+  useEffect(() => {
+    if (!currentUser) return;
+    if (activeView !== activeViewState && typeof window !== 'undefined') {
+      window.location.hash = VIEW_TO_HASH.dash_overview;
+    }
+  }, [activeView, activeViewState, currentUser]);
 
   const handleSelectView = (viewId: string) => {
     setActiveView(viewId);
@@ -939,7 +964,11 @@ export const App: React.FC = () => {
               />
             )}
 
-            {activeView.startsWith('attendance_') && (
+            {activeView === 'attendance_memorandums' && (
+              <MemorandumsModule employees={employees} activeRole={activeRole} />
+            )}
+
+            {activeView.startsWith('attendance_') && activeView !== 'attendance_memorandums' && (
               <AttendanceModule
                 attendance={attendance}
                 rawPunches={rawPunches}

@@ -136,22 +136,6 @@ export const SYSTEM_ROLES_CATALOG: SystemRoleDef[] = [
     ],
   },
   {
-    role: 'RRHH',
-    label: 'Especialista de Recursos Humanos (RRHH)',
-    badge: 'RRHH',
-    isDefault: false,
-    isSpecial: true,
-    color: 'bg-sky-500/20 text-sky-300 border-sky-500/40',
-    accentColor: 'text-sky-400',
-    description:
-      'Especialista de talento humano con facultades de gestión de personal, organización, horarios, papeletas, vacaciones y reportes.',
-    permissions: [
-      'Gestión de personal, legajos, dependencias, áreas y cargos',
-      'Revisión y tramitación de papeletas de salida y vacaciones',
-      'Configuración de turnos, horarios y emisión de reportes de asistencia',
-    ],
-  },
-  {
     role: 'JEFE_RRHH',
     label: 'Jefe de Recursos Humanos (RRHH)',
     badge: 'Jefe RRHH',
@@ -605,7 +589,6 @@ export const EmployeeFormModal: React.FC<EmployeeFormModalProps> = ({
       else if (finalAssignedRoles.includes('ADMINISTRADOR_SISTEMA'))
         finalPrimaryRole = 'ADMINISTRADOR_SISTEMA';
       else if (finalAssignedRoles.includes('JEFE_RRHH')) finalPrimaryRole = 'JEFE_RRHH';
-      else if (finalAssignedRoles.includes('RRHH')) finalPrimaryRole = 'RRHH';
       else if (finalAssignedRoles.includes('DIRECTOR_DEPENDENCIA'))
         finalPrimaryRole = 'DIRECTOR_DEPENDENCIA';
       else if (finalAssignedRoles.includes('JEFE_AREA')) finalPrimaryRole = 'JEFE_AREA';
@@ -1676,38 +1659,6 @@ export const EmployeeFormModal: React.FC<EmployeeFormModalProps> = ({
                               </div>
                               <p className="text-[10px] text-slate-300 mt-1 leading-relaxed">
                                 Supervisión gerencial, reportes ejecutivos y autorización de comisiones oficiales en su dependencia.
-                              </p>
-                            </div>
-                          </div>
-                        </div>
-
-                        <div
-                          onClick={() => toggleRole('RRHH')}
-                          className={`p-3 rounded-xl border transition-all cursor-pointer ${
-                            empAssignedRoles.includes('RRHH')
-                              ? 'bg-sky-950/30 border-sky-500/50 shadow-sm'
-                              : 'bg-[#090A0D] border-slate-800 hover:border-slate-700'
-                          }`}
-                        >
-                          <div className="flex items-start gap-2.5">
-                            <input
-                              type="checkbox"
-                              checked={empAssignedRoles.includes('RRHH')}
-                              onChange={() => {}}
-                              className="mt-1 w-4 h-4 rounded border-slate-700 text-sky-500 focus:ring-0 cursor-pointer"
-                            />
-                            <div>
-                              <div className="flex items-center gap-2">
-                                <span className="px-2 py-0.5 text-[10px] font-bold rounded bg-sky-500/20 text-sky-300 border border-sky-500/40 flex items-center gap-1">
-                                  <ShieldCheck className="w-2.5 h-2.5" />
-                                  <span>ESPECIALISTA RRHH</span>
-                                </span>
-                                <span className="text-xs font-bold text-white">
-                                  Gestión Operativa de Personal &amp; Legajos
-                                </span>
-                              </div>
-                              <p className="text-[10px] text-slate-300 mt-1 leading-relaxed">
-                                Administración de trabajadores, estructura orgánica, turnos, papeletas y vacaciones.
                               </p>
                             </div>
                           </div>

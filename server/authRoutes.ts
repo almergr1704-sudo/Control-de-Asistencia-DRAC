@@ -335,7 +335,7 @@ export async function seedInitialAdminFromEnvIfNeeded(deps: AuthRoutesDeps): Pro
   const bootEmail = String(process.env.ADMIN_BOOTSTRAP_EMAIL || '').trim().toLowerCase();
   const bootDni = String(process.env.ADMIN_BOOTSTRAP_DNI || '').trim();
 
-  if (!bootPass || bootPass.length < 8 || !bootDni) {
+  if (!bootPass || bootPass.length < 10 || !bootDni) {
     return;
   }
 
@@ -504,10 +504,10 @@ export function registerAuthRoutes(app: express.Express, deps: AuthRoutesDeps): 
       const dni = String(req.body?.dni || '').trim();
       const password = String(req.body?.password || '');
 
-      if (!username || !dni || password.length < 8) {
+      if (!username || !dni || password.length < 10) {
         return res.status(400).json({
           success: false,
-          message: 'Debe ingresar usuario, DNI y contraseña inicial (mínimo 8 caracteres).',
+          message: 'Debe ingresar usuario, DNI y contraseña inicial (mínimo 10 caracteres).',
         });
       }
 
@@ -1120,10 +1120,10 @@ export function registerAuthRoutes(app: express.Express, deps: AuthRoutesDeps): 
       const { id, username, dni, currentPassword, newPassword } = req.body || {};
       const cleanNew = String(newPassword || '');
       const cleanCurr = String(currentPassword || '');
-      if (cleanNew.length < 8) {
+      if (cleanNew.length < 10) {
         return res.status(400).json({
           success: false,
-          message: 'La nueva contraseña debe tener al menos 8 caracteres.',
+          message: 'La nueva contraseña debe tener al menos 10 caracteres.',
         });
       }
 

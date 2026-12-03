@@ -105,12 +105,12 @@ export const VacationsModule: React.FC<VacationsModuleProps> = ({
     return employees.find((e) => e.dni === activeUserDni) || employees[0] || null;
   }, [currentUser, employees, activeUserDni]);
 
+  // Aprobación RRHH de vacaciones: Jefa de RRHH y administradores (Control de Asistencia no aprueba).
   const isEditorRole =
-    activeRole === 'RRHH' ||
     activeRole === 'SUPER_ADMIN' ||
     activeRole === 'ADMINISTRADOR_SISTEMA' ||
-    activeRole === 'JEFE_RRHH' ||
-    activeRole === 'CONTROL_ASISTENCIA';
+    activeRole === 'JEFE_RRHH';
+  const canSeeAllVacations = isEditorRole || activeRole === 'CONTROL_ASISTENCIA';
 
   const isBossRole =
     activeRole === 'JEFE_AREA' ||
@@ -423,7 +423,7 @@ export const VacationsModule: React.FC<VacationsModuleProps> = ({
     return vacaciones.filter((v) => {
       if (v.status !== 'SOLICITADA') return false;
       // Admins and HR leadership can see all
-      if (isEditorRole) {
+      if (canSeeAllVacations) {
         return true;
       }
       // For immediate boss or encargado, filter to requests within authority/scope
@@ -436,7 +436,7 @@ export const VacationsModule: React.FC<VacationsModuleProps> = ({
         currentDate: v.start_date,
       });
     });
-  }, [vacaciones, isEditorRole, activeRole, employees, activeEmp, encargaturas]);
+  }, [vacaciones, isEditorRole, canSeeAllVacations, activeRole, employees, activeEmp, encargaturas]);
 
   // PENDING FOR HR TRAY
   const pendingHRRequests = useMemo(() => {
@@ -1695,7 +1695,7 @@ export const VacationsModule: React.FC<VacationsModuleProps> = ({
                               <History className="w-3.5 h-3.5" />
                             </button>
 
-                            {isEditorRole && onDeleteVacation && (
+                            {(activeRole === 'SUPER_ADMIN' || activeRole === 'ADMINISTRADOR_SISTEMA') && onDeleteVacation && (
                               <button
                                 type="button"
                                 onClick={() => {

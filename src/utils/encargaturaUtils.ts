@@ -215,7 +215,8 @@ export function canApproveAsBoss(params: {
   // 3. REVISAR SI ES EL JEFE INMEDIATO TITULAR (Sin encargatura activa que lo suspenda)
   if (bossEmployee) {
     const roles = getEmployeeAssignedRoles(bossEmployee);
-    const hasJefeRole = roles.some((r) => isBossOrDirectorRole(r) || isHrAdminRole(r));
+    // La Jefa de RRHH es jefa inmediata del personal de su oficina.
+    const hasJefeRole = roles.some((r) => isBossOrDirectorRole(r) || isHrAdminRole(r) || normalizeRole(r) === 'JEFE_RRHH');
     
     if (hasJefeRole) {
       // Supervisor directo del trabajador
@@ -230,6 +231,15 @@ export function canApproveAsBoss(params: {
         bossEmployee.direccion_organo_id === requesterEmployee.direccion_organo_id
       ) {
         return { canApprove: true, isEncargado: false, reason: 'Director / Jefe Titular de la Unidad Orgánica' };
+      }
+
+      // Jefa de RRHH: jefa inmediata del personal de su oficina (dirección u órgano de apoyo)
+      if (
+        roles.some((r) => normalizeRole(r) === 'JEFE_RRHH') &&
+        bossEmployee.direccion_organo_id &&
+        bossEmployee.direccion_organo_id === requesterEmployee.direccion_organo_id
+      ) {
+        return { canApprove: true, isEncargado: false, reason: 'Jefa de RRHH - personal de su oficina' };
       }
 
       // Titular del Área / Oficina

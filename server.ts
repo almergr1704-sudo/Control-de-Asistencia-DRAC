@@ -11,6 +11,9 @@ import crypto from 'crypto';
 import { fileURLToPath } from 'url';
 import ZKLib from 'node-zklib';
 import pg from 'pg';
+import { consolidateAttendanceDays, findDayJustification } from './server/attendanceCalculator';
+import { canApproveAsBoss } from './src/utils/encargaturaUtils';
+import { calculateVacationDays, validateVacationIntegrity } from './src/utils/vacationEngine';
 
 // ---------------------------------------------------------------------------
 // Configuración local (escritorio y web): lee variables desde un archivo drac.env
@@ -115,6 +118,7 @@ app.use(
         'X-Collector-Token',
         'X-Bootstrap-Secret',
         'X-App-Origin',
+        'X-Active-Role',
       ],
     });
   })
@@ -207,12 +211,17 @@ import {
 } from './server/admsSecurity';
 import {
   GLOBAL_ADMIN_ROLES,
+  READ_ALL_ROLES,
+  HR_APPROVER_ROLES,
+  BOSS_ROLES,
+  restrictClaimsToActiveRole,
   HR_AND_ATTENDANCE_ROLES,
   MANAGEMENT_ROLES,
   SECURITY_GATE_ROLES,
   hasAnyCanonicalRole,
   isWorkerOnlyRole,
   normalizeRole,
+  normalizeRoleList,
 } from './server/roles';
 
 // Leer versión y fecha de compilación del aplicativo
@@ -259,6 +268,7 @@ const CARGOS_FILE = resolveSafeChildPath(DATA_DIR, 'cargos.json');
 const RESPONSABLES_FILE = resolveSafeChildPath(DATA_DIR, 'responsables.json');
 const PAPELETAS_FILE = resolveSafeChildPath(DATA_DIR, 'papeletas.json');
 const VACACIONES_FILE = resolveSafeChildPath(DATA_DIR, 'vacaciones.json');
+const MEMORANDUMS_FILE = resolveSafeChildPath(DATA_DIR, 'memorandums.json');
 const ENCARGATURAS_FILE = resolveSafeChildPath(DATA_DIR, 'encargaturas.json');
 const DEVICE_USERS_FILE = resolveSafeChildPath(DATA_DIR, 'device-users.json');
 const DEVICE_USER_HISTORY_FILE = resolveSafeChildPath(DATA_DIR, 'device-user-history.json');
@@ -290,6 +300,7 @@ function getScheduleForEmployeeFromLocal(employeeId: string, fechaYmd: string): 
     return {
       horario_id: h.id,
       horario_name: h.name,
+    working_days: Array.isArray(h.working_days) ? h.working_days : null,
       turno1: t1
         ? {
             start_time: t1.start_time,
@@ -322,7 +333,14 @@ function getScheduleForEmployeeFromLocal(employeeId: string, fechaYmd: string): 
 // MIDDLEWARE GLOBAL DE AUTENTICACIÓN Y RBAC EN API (/api/*)
 // ---------------------------------------------------------------------------
 function getAuthClaims(req: express.Request): AuthTokenClaims | undefined {
-  return (req as any).authUser as AuthTokenClaims | undefined;
+  const raw = (req as any).authUser as AuthTokenClaims | undefined;
+  if (!raw) return undefined;
+  // El servidor aplica SOLO el perfil activo elegido al ingresar (cabecera X-Active-Role).
+  const cached = (req as any).__activeClaims;
+  if (cached) return cached;
+  const active = restrictClaimsToActiveRole(raw, String(req.headers['x-active-role'] || '') || null);
+  (req as any).__activeClaims = active;
+  return active;
 }
 
 function getWorkerIdentityCodes(claims: AuthTokenClaims): Set<string> {
@@ -342,6 +360,146 @@ function getWorkerIdentityCodes(claims: AuthTokenClaims): Set<string> {
     if (emp.biometric_user_id) codes.add(String(emp.biometric_user_id).trim());
   }
   return codes;
+}
+
+// ---------------------------------------------------------------------------
+// ALCANCE DE DATOS POR PERFIL ACTIVO (dic-2026)
+//  - Administradores, Jefa de RRHH (lectura) y Control de Asistencia: todo el personal.
+//  - Director / Jefe de Área: personal de su oficina (dirección u órgano de apoyo).
+//  - Encargado vigente de una jefatura: además ese equipo, solo durante la vigencia.
+//  - Trabajador y Vigilancia: solo lo suyo (Vigilancia ve además papeletas aprobadas, en lectura).
+// ---------------------------------------------------------------------------
+type DataScope = { all: boolean; role: string; codes: Set<string>; employeeIds: Set<string>; actor: any | null };
+
+function employeeIdentityCodes(e: any): string[] {
+  return [e?.id, e?.dni, e?.zkteco_pin, e?.biometric_user_id, e?.username]
+    .map((v) => String(v ?? '').trim())
+    .filter(Boolean);
+}
+
+function findActorEmployee(claims: AuthTokenClaims, employees: any[]): any | null {
+  return (
+    employees.find(
+      (e) =>
+        (claims.trabajador_id && e.id === claims.trabajador_id) ||
+        (claims.username && String(e.username || '').toLowerCase() === String(claims.username).toLowerCase())
+    ) || null
+  );
+}
+
+/** Oficina = dirección u órgano de apoyo; si el trabajador no la tiene registrada se usa su área. */
+function sameOffice(a: any, b: any): boolean {
+  if (!a || !b) return false;
+  if (a.direccion_organo_id) return String(a.direccion_organo_id) === String(b.direccion_organo_id || '');
+  if (a.area_id) return String(a.area_id) === String(b.area_id || '');
+  return false;
+}
+
+function getActiveJefaturaEncargaturas(actor: any, fechaYmd: string): any[] {
+  if (!actor?.dni) return [];
+  return readJsonFile<any[]>(ENCARGATURAS_FILE, []).filter((enc) => {
+    const st = String(enc.status || '').toUpperCase();
+    if (st === 'ANULADA' || st === 'FINALIZADA') return false;
+    if (String(enc.encargado_dni || '') !== String(actor.dni)) return false;
+    const ini = String(enc.start_date || '').slice(0, 10);
+    const fin = String(enc.end_date || '').slice(0, 10);
+    return Boolean(ini) && ini <= fechaYmd && (!fin || fechaYmd <= fin);
+  });
+}
+
+function employeeInEncargaturaUnit(enc: any, e: any): boolean {
+  if (enc.direccion_organo_id) return String(e.direccion_organo_id || '') === String(enc.direccion_organo_id);
+  if (enc.area_id) return String(e.area_id || '') === String(enc.area_id);
+  if (enc.dependencia_id) return String(e.dependencia_id || '') === String(enc.dependencia_id);
+  return false;
+}
+
+function computeDataScope(claims: AuthTokenClaims): DataScope {
+  const role = String(claims.primary_role || 'TRABAJADOR');
+  const employees = readJsonFile<any[]>(EMPLOYEES_FILE, []);
+  const actor = findActorEmployee(claims, employees);
+  if (hasAnyCanonicalRole([role], READ_ALL_ROLES)) {
+    return { all: true, role, codes: new Set(), employeeIds: new Set(), actor };
+  }
+  const visible: any[] = [];
+  if (actor) {
+    visible.push(actor);
+    if (hasAnyCanonicalRole([role], BOSS_ROLES)) {
+      employees.forEach((e) => { if (sameOffice(actor, e)) visible.push(e); });
+    }
+    const today = new Date(Date.now() - 5 * 60 * 60 * 1000).toISOString().slice(0, 10);
+    const encs = getActiveJefaturaEncargaturas(actor, today);
+    if (encs.length > 0 && (hasAnyCanonicalRole([role], BOSS_ROLES) || role === 'TRABAJADOR')) {
+      employees.forEach((e) => { if (encs.some((enc) => employeeInEncargaturaUnit(enc, e))) visible.push(e); });
+    }
+  }
+  const codes = new Set<string>();
+  const employeeIds = new Set<string>();
+  visible.forEach((e) => { employeeIds.add(String(e.id)); employeeIdentityCodes(e).forEach((c) => codes.add(c)); });
+  // Siempre lo propio aunque el trabajador no esté en el padrón local.
+  getWorkerIdentityCodes(claims).forEach((c) => codes.add(c));
+  // En el directorio se incluye además a su jefe inmediato (necesario para tramitar papeletas/vacaciones).
+  if (actor?.supervisor_id) {
+    const sup = employees.find((e) => e.id === actor.supervisor_id || e.dni === actor.supervisor_id);
+    if (sup) employeeIds.add(String(sup.id));
+  }
+  return { all: false, role, codes, employeeIds, actor };
+}
+
+const SCOPE_IDENTITY_FIELDS = [
+  'employee_id', 'employeeId', 'trabajador_id', 'worker_id', 'employee_dni', 'employeeDni', 'dni',
+  'requester_dni', 'solicitante_dni', 'titular_dni', 'encargado_dni', 'pin', 'user_id', 'userId',
+  'biometric_user_id', 'zkteco_pin', 'device_user_id', 'deviceUserId',
+];
+
+function itemVisibleInScope(item: any, scope: DataScope, isEmployeeList: boolean): boolean {
+  if (!item || typeof item !== 'object') return true;
+  if (isEmployeeList && item.id !== undefined) return scope.employeeIds.has(String(item.id));
+  let hasIdentity = false;
+  for (const f of SCOPE_IDENTITY_FIELDS) {
+    const v = item[f];
+    if (v === undefined || v === null || v === '') continue;
+    hasIdentity = true;
+    if (scope.codes.has(String(v).trim())) return true;
+  }
+  // Registros sin identificación de trabajador no se exponen a perfiles restringidos.
+  void hasIdentity;
+  return false;
+}
+
+/** Rutas GET cuyo contenido es información del personal y se filtra por alcance. */
+const SCOPED_GET_PREFIXES = [
+  '/employees', '/trabajadores', '/attendance', '/punches', '/marcaciones', '/papeletas', '/vacaciones',
+  '/encargaturas', '/memorandums', '/asignacion-horarios',
+];
+
+function filterPayloadByScope(payload: any, scope: DataScope, reqPath: string): any {
+  const isEmployeeList = reqPath.startsWith('/employees') || reqPath.startsWith('/trabajadores');
+  const isPapeletas = reqPath.startsWith('/papeletas');
+  const keep = (item: any) => {
+    if (itemVisibleInScope(item, scope, isEmployeeList)) return true;
+    // Vigilancia: historial de papeletas aprobadas, solo lectura.
+    if (isPapeletas && scope.role === 'VIGILANCIA') {
+      const st = String(item?.status || '').toUpperCase();
+      return PAPELETA_APPROVED_FOR_GATE.includes(st) || SECURITY_GATE_PAPELETA_STATUSES.includes(st) || st === 'SIN_RETORNO';
+    }
+    return false;
+  };
+  if (Array.isArray(payload)) return payload.filter(keep);
+  if (payload && typeof payload === 'object') {
+    let touched = false;
+    const out: any = { ...payload };
+    for (const k of ['data', 'items', 'rows', 'records', 'punches', 'employees', 'results']) {
+      if (Array.isArray(out[k])) { out[k] = out[k].filter(keep); touched = true; }
+    }
+    if (!touched && out.success !== false) {
+      const single = out.data && typeof out.data === 'object' && !Array.isArray(out.data) ? out.data : out;
+      const looksLikeRecord = SCOPE_IDENTITY_FIELDS.some((f) => single[f] !== undefined) || (isEmployeeList && single.id !== undefined);
+      if (looksLikeRecord && !keep(single)) return { success: false, __scopeDenied: true, message: 'Acceso denegado: información fuera de su perfil.' };
+    }
+    return out;
+  }
+  return payload;
 }
 
 app.use('/api', async (req, res, next) => {
@@ -394,77 +552,82 @@ app.use('/api', async (req, res, next) => {
     }
 
     const userRoles = [...(claims.roles || []), claims.primary_role];
+    const deny = (message: string) => res.status(403).json({ success: false, message: `Acceso denegado: ${message}` });
+    const isMutation = method !== 'GET' && method !== 'HEAD' && method !== 'OPTIONS';
+    const starts = (...prefixes: string[]) => prefixes.some((p) => reqPath === p || reqPath.startsWith(p + '/'));
 
-    // Administración del sistema y respaldos
-    if (reqPath === '/system/backup' || reqPath === '/system/backups') {
-      if (!hasAnyCanonicalRole(userRoles, GLOBAL_ADMIN_ROLES)) {
-        return res.status(403).json({ success: false, message: 'Acceso denegado: solo administradores de sistema.' });
+    // 1) Administración del sistema, respaldos y diagnóstico: solo administradores.
+    if (starts('/system')) {
+      if (!hasAnyCanonicalRole(userRoles, GLOBAL_ADMIN_ROLES)) return deny('solo administradores del sistema.');
+      return next();
+    }
+
+    // 2) Biométricos, dispositivos, colectores y sincronización: administradores y Control de Asistencia.
+    if (starts('/zkteco', '/devices', '/biometric', '/collectors', '/sync')) {
+      if (!hasAnyCanonicalRole(userRoles, MANAGEMENT_ROLES)) return deny('no cuenta con permisos sobre biométricos.');
+      return next();
+    }
+
+    // 3) Estructura de Organización: lectura para todos (catálogos); cambios solo administradores.
+    if (starts('/dependencias', '/direcciones', '/areas', '/cargos', '/responsables')) {
+      if (isMutation && !hasAnyCanonicalRole(userRoles, GLOBAL_ADMIN_ROLES)) {
+        return deny('la estructura de Organización solo la modifican los administradores.');
       }
       return next();
     }
-    if (reqPath.startsWith('/system/')) {
+
+    // 4) Nadie elimina trabajadores/usuarios: se deshabilitan para conservar el historial.
+    if (method === 'DELETE' && starts('/employees', '/trabajadores')) {
+      return deny('los trabajadores no se eliminan; deshabilite el usuario para conservar su historial.');
+    }
+
+    // 5) Gestión operativa de personal y asistencia: administradores y Control de Asistencia.
+    if (
+      isMutation &&
+      starts(
+        '/employees', '/trabajadores', '/turnos', '/horarios', '/asignacion-horarios',
+        '/attendance/closed-periods', '/attendance/consolidate', '/encargaturas', '/memorandums'
+      )
+    ) {
       if (!hasAnyCanonicalRole(userRoles, HR_AND_ATTENDANCE_ROLES)) {
-        return res.status(403).json({ success: false, message: 'Acceso denegado a diagnóstico del sistema.' });
+        return deny('operación reservada a Control de Asistencia o Administración.');
       }
       return next();
     }
 
-    // Mutaciones de infraestructura organizacional, empleados, dispositivos y horarios
-    if (method !== 'GET' && method !== 'HEAD' && method !== 'OPTIONS') {
-      if (
-        reqPath.startsWith('/zkteco/devices') ||
-        reqPath.startsWith('/zkteco/biotime') ||
-        reqPath.startsWith('/zkteco/agent') ||
-        reqPath.startsWith('/zkteco/push-logs/clear') ||
-        reqPath.startsWith('/zkteco/diagnose-pipeline') ||
-        reqPath.startsWith('/zkteco/device-users') ||
-        reqPath.startsWith('/zkteco/punches') ||
-        reqPath === '/zkteco/link-pin' ||
-        reqPath === '/zkteco/ingest-punches' ||
-        reqPath.startsWith('/devices/')
-      ) {
-        if (!hasAnyCanonicalRole(userRoles, MANAGEMENT_ROLES)) {
-          return res.status(403).json({
-            success: false,
-            message: 'Acceso denegado: no cuenta con permisos sobre dispositivos o vinculación biométrica.',
-          });
-        }
-        return next();
+    // 6) Papeletas y vacaciones: el handler valida dueño, jefe inmediato/encargado, Jefa de RRHH y vigilancia.
+    if (starts('/papeletas', '/vacaciones')) {
+      if (method === 'DELETE' && !hasAnyCanonicalRole(userRoles, GLOBAL_ADMIN_ROLES)) {
+        return deny('no puede eliminar papeletas/vacaciones; use la anulación.');
       }
+    }
 
-      if (
-        reqPath.startsWith('/employees') ||
-        reqPath.startsWith('/trabajadores') ||
-        reqPath.startsWith('/dependencias') ||
-        reqPath.startsWith('/direcciones') ||
-        reqPath.startsWith('/areas') ||
-        reqPath.startsWith('/cargos') ||
-        reqPath.startsWith('/responsables') ||
-        reqPath.startsWith('/turnos') ||
-        reqPath.startsWith('/horarios') ||
-        reqPath.startsWith('/asignacion-horarios') ||
-        reqPath.startsWith('/attendance/closed-periods') ||
-        reqPath.startsWith('/encargaturas')
-      ) {
-        if (!hasAnyCanonicalRole(userRoles, HR_AND_ATTENDANCE_ROLES)) {
-          return res.status(403).json({
-            success: false,
-            message: 'Acceso denegado: operación reservada a RRHH o Administración.',
-          });
-        }
-        return next();
-      }
+    // 7) Cualquier otra mutación no prevista queda reservada a administradores.
+    if (
+      isMutation &&
+      !starts('/papeletas', '/vacaciones', '/marcaciones', '/auth') &&
+      !hasAnyCanonicalRole(userRoles, GLOBAL_ADMIN_ROLES)
+    ) {
+      return deny('función no disponible para su perfil.');
+    }
 
-      if (reqPath.startsWith('/papeletas') || reqPath.startsWith('/vacaciones')) {
-        if (method === 'POST' && (reqPath === '/papeletas' || reqPath === '/vacaciones')) {
-          return next();
-        }
-        if (!hasAnyCanonicalRole(userRoles, [...MANAGEMENT_ROLES, ...SECURITY_GATE_ROLES])) {
-          return res.status(403).json({
-            success: false,
-            message: 'Acceso denegado: no puede aprobar, modificar o eliminar papeletas/vacaciones.',
-          });
-        }
+    // 8) Lecturas con información del personal: se filtran según el alcance del perfil activo.
+    if (
+      !isMutation &&
+      !reqPath.startsWith('/attendance/closed-periods') &&
+      SCOPED_GET_PREFIXES.some((p) => reqPath === p || reqPath.startsWith(p + '/'))
+    ) {
+      const scope = computeDataScope(claims);
+      if (!scope.all) {
+        const originalJson = res.json.bind(res);
+        (res as any).json = (payload: any) => {
+          const filtered = filterPayloadByScope(payload, scope, reqPath);
+          if (filtered && filtered.__scopeDenied) {
+            delete filtered.__scopeDenied;
+            res.status(403);
+          }
+          return originalJson(filtered);
+        };
       }
     }
 
@@ -483,6 +646,222 @@ function nextInstitutionalCode(prefix: string, list: any[]): string {
     return match ? Math.max(max, Number(match[1])) : max;
   }, 0);
   return `${prefix}-${year}-${String(maxSeq + 1).padStart(3, '0')}`;
+}
+
+// ===========================================================================
+// REGLAS DE NEGOCIO DRAC EN SERVIDOR (justificaciones, aprobaciones, vacaciones)
+// ===========================================================================
+
+/** Documento (vacaciones, licencia, comisión de servicios o papeleta) que justifica el día del trabajador. */
+function getDayJustificationFromStore(emp: { id: string; dni: string }, fechaYmd: string) {
+  return findDayJustification(emp, fechaYmd, {
+    papeletas: readJsonFile<any[]>(PAPELETAS_FILE, []),
+    vacaciones: readJsonFile<any[]>(VACACIONES_FILE, []),
+    encargaturas: readJsonFile<any[]>(ENCARGATURAS_FILE, []),
+    memorandums: readJsonFile<any[]>(MEMORANDUMS_FILE, []),
+  });
+}
+
+const VACATION_DAYS_PER_YEAR = Math.max(1, Number(process.env.VACACIONES_DIAS_ANUALES) || 30);
+const VACATION_COUNTED_STATUSES = ['SOLICITADA', 'VISTO_BUENO_JEFE', 'VB_JEFE', 'OBSERVADA', 'APROBADA_RRHH', 'APROBADA', 'PROGRAMADA', 'EN_CURSO', 'FINALIZADA'];
+
+/** Valida fechas, superposición y saldo anual de vacaciones (30 días calendario por periodo, configurable). */
+function validateVacationRequestServer(params: {
+  employee: any;
+  startDate: string;
+  endDate: string;
+  periodYear?: number | string | null;
+  existing: any[];
+  excludeId?: string;
+}): { valid: boolean; message?: string; requestedDays?: number } {
+  const { employee, startDate, endDate, existing, excludeId } = params;
+  const dni = String(employee?.dni || '');
+  const integrity = validateVacationIntegrity({
+    employeeDni: dni,
+    startDate,
+    endDate,
+    existingVacaciones: existing as any,
+    excludeVacationId: excludeId,
+  });
+  if (!integrity.valid) return { valid: false, message: integrity.errorMessage };
+
+  const requestedDays = calculateVacationDays(startDate, endDate);
+  const period = String(params.periodYear || String(startDate).slice(0, 4));
+  const usedDays = existing
+    .filter((v) => v.id !== excludeId)
+    .filter((v) => String(v.employee_dni || '') === dni || (employee?.id && v.employee_id === employee.id))
+    .filter((v) => VACATION_COUNTED_STATUSES.includes(String(v.status || '').toUpperCase()))
+    .filter((v) => String(v.period_year || String(v.start_date || '').slice(0, 4)) === period)
+    .reduce((sum, v) => sum + (Number(v.total_days) || calculateVacationDays(v.start_date, v.end_date)), 0);
+  const available = VACATION_DAYS_PER_YEAR - usedDays;
+  if (requestedDays > available) {
+    return {
+      valid: false,
+      message: `Saldo insuficiente: solicita ${requestedDays} día(s) y le quedan ${Math.max(0, available)} de ${VACATION_DAYS_PER_YEAR} en el periodo ${period}.`,
+    };
+  }
+  return { valid: true, requestedDays };
+}
+
+/**
+ * Autoridad para aprobar, observar o rechazar un trámite (papeleta / vacación). Flujo en dos pasos:
+ *  1) Visto bueno del jefe inmediato titular o del encargado vigente de la jefatura.
+ *  2) Visto bueno de la Jefa de RRHH (o de quien tenga encargatura vigente de esa jefatura) para todo el personal.
+ *  - Personal de la oficina de RRHH: el único visto bueno de la Jefa de RRHH vale por ambos pasos.
+ *  - Trámites de la Jefa de RRHH: los aprueba su jefe inmediato en un solo paso.
+ *  - Control de Asistencia no aprueba. Administradores: acceso total. Nadie aprueba su propio trámite.
+ */
+const PAP_STEP1_STATUSES = ['PENDING_BOSS', 'PENDIENTE_JEFE'];
+const PAP_STEP2_STATUSES = ['PENDING_HR'];
+const PAP_FINAL_STATUSES = ['APPROVED'];
+const VAC_STEP1_STATUSES = ['SOLICITADA'];
+const VAC_STEP2_STATUSES = ['VISTO_BUENO_JEFE', 'VB_JEFE'];
+const VAC_FINAL_STATUSES = ['APROBADA_RRHH', 'PROGRAMADA', 'APROBADA'];
+const NEGATIVE_STATUSES = ['REJECTED', 'RECHAZADA', 'OBSERVADA', 'OBSERVED'];
+
+function employeeHasRole(emp: any, role: string): boolean {
+  if (!emp) return false;
+  return normalizeRoleList(emp.assigned_roles, emp.role).includes(role as any);
+}
+
+/** Jefa de RRHH titular o encargado vigente de esa jefatura. */
+function actsAsHrHead(actor: any, roles: string[], fechaYmd: string, employees: any[]): boolean {
+  if (hasAnyCanonicalRole(roles, ['JEFE_RRHH'])) return true;
+  return getActiveJefaturaEncargaturas(actor, fechaYmd).some((enc) => {
+    const titular = employees.find((e) => String(e.dni || '') === String(enc.titular_dni || ''));
+    return employeeHasRole(titular, 'JEFE_RRHH');
+  });
+}
+
+function canActorApproveRequest(params: {
+  claims: any;
+  requesterEmployeeId?: string;
+  requesterDni?: string;
+  fecha?: string;
+  kind?: 'PAPELETA' | 'VACACION';
+  currentStatus?: string;
+  newStatus?: string;
+}): { allowed: boolean; reason: string; promoteTo?: string } {
+  const { claims } = params;
+  if (!claims) return { allowed: false, reason: 'Sesión no autenticada.' };
+  const employees = readJsonFile<any[]>(EMPLOYEES_FILE, []);
+  const actor = findActorEmployee(claims, employees);
+  const requester = employees.find(
+    (e) => (params.requesterEmployeeId && e.id === params.requesterEmployeeId) || (params.requesterDni && e.dni === params.requesterDni)
+  );
+  if (actor && requester && (actor.id === requester.id || (actor.dni && actor.dni === requester.dni))) {
+    return { allowed: false, reason: 'No puede aprobar ni rechazar su propio trámite.' };
+  }
+  const roles = [...(claims.roles || []), claims.primary_role];
+  if (hasAnyCanonicalRole(roles, GLOBAL_ADMIN_ROLES)) {
+    return { allowed: true, reason: 'Administración del sistema.' };
+  }
+  if (!actor || !requester) {
+    return { allowed: false, reason: 'No se pudo identificar al aprobador o al solicitante.' };
+  }
+  const fecha = String(params.fecha || new Date(Date.now() - 5 * 60 * 60 * 1000).toISOString()).slice(0, 10);
+  const today = new Date(Date.now() - 5 * 60 * 60 * 1000).toISOString().slice(0, 10);
+  const cur = String(params.currentStatus || '').toUpperCase();
+  const nxt = String(params.newStatus || '').toUpperCase();
+  // Control de Asistencia revisa las papeletas que quedaron sin registro de retorno.
+  if (cur === 'SIN_RETORNO' && nxt === 'REVISADA_SIN_RETORNO' && hasAnyCanonicalRole(roles, ['CONTROL_ASISTENCIA'])) {
+    return { allowed: true, reason: 'Revisión de Control de Asistencia.' };
+  }
+  const isVac = params.kind === 'VACACION';
+  const step1 = isVac ? VAC_STEP1_STATUSES : PAP_STEP1_STATUSES;
+  const step2 = isVac ? VAC_STEP2_STATUSES : PAP_STEP2_STATUSES;
+  const finals = isVac ? VAC_FINAL_STATUSES : PAP_FINAL_STATUSES;
+
+  const evalBoss = canApproveAsBoss({
+    bossDni: String(actor.dni || ''),
+    bossEmployee: actor,
+    requesterEmployee: requester,
+    allEncargaturas: readJsonFile<any[]>(ENCARGATURAS_FILE, []),
+    currentDate: fecha,
+  });
+  const isBoss = evalBoss.canApprove && (hasAnyCanonicalRole(roles, BOSS_ROLES) || hasAnyCanonicalRole(roles, ['JEFE_RRHH']) || evalBoss.isEncargado);
+  const isHrHead = actsAsHrHead(actor, roles, today, employees);
+  const hrOfficeStaff = isHrHead && sameOffice(actor, requester);
+  const requesterIsHrHead = employeeHasRole(requester, 'JEFE_RRHH');
+
+  // Sin información de estados (llamadas antiguas): basta ser jefe o Jefa de RRHH.
+  if (!cur && !nxt) {
+    if (isBoss || isHrHead) return { allowed: true, reason: 'Jefatura / Jefatura de RRHH.' };
+    return { allowed: false, reason: `Solo el jefe inmediato, el encargado vigente o la Jefa de RRHH pueden tramitar. ${evalBoss.reason || ''}`.trim() };
+  }
+
+  // Paso 1: visto bueno del jefe inmediato.
+  if (step1.includes(cur)) {
+    const singleStep = hrOfficeStaff || (isBoss && requesterIsHrHead);
+    if (hrOfficeStaff || isBoss) {
+      if (NEGATIVE_STATUSES.includes(nxt)) return { allowed: true, reason: 'Jefe inmediato.' };
+      if (step2.includes(nxt)) {
+        // Visto bueno único: vale por ambos pasos y el trámite queda aprobado.
+        if (singleStep) {
+          return {
+            allowed: true,
+            reason: hrOfficeStaff ? 'Visto bueno único de la Jefa de RRHH (personal de su oficina).' : 'Trámite de la Jefa de RRHH aprobado por su jefe inmediato.',
+            promoteTo: isVac ? 'PROGRAMADA' : 'APPROVED',
+          };
+        }
+        return { allowed: true, reason: 'Visto bueno del jefe inmediato.' };
+      }
+      if (finals.includes(nxt) && singleStep) {
+        return { allowed: true, reason: hrOfficeStaff ? 'Visto bueno único de la Jefa de RRHH (personal de su oficina).' : 'Trámite de la Jefa de RRHH aprobado por su jefe inmediato.' };
+      }
+      return { allowed: false, reason: 'El jefe inmediato solo puede dar visto bueno, observar o rechazar; la aprobación final corresponde a la Jefa de RRHH.' };
+    }
+    return { allowed: false, reason: `Primero debe dar visto bueno el jefe inmediato o el encargado vigente. ${evalBoss.reason || ''}`.trim() };
+  }
+
+  // Paso 2: visto bueno de la Jefa de RRHH para todo el personal.
+  if (step2.includes(cur)) {
+    if (isHrHead && (finals.includes(nxt) || NEGATIVE_STATUSES.includes(nxt))) {
+      return { allowed: true, reason: 'Visto bueno de la Jefa de RRHH.' };
+    }
+    return { allowed: false, reason: 'Este paso corresponde a la Jefa de RRHH (o a su encargado vigente).' };
+  }
+
+  return { allowed: false, reason: 'El trámite ya fue resuelto; solo un administrador puede modificar su estado.' };
+}
+
+/** Campos y estados que el personal de vigilancia puede registrar en una papeleta aprobada. */
+const SECURITY_GATE_PAPELETA_FIELDS = ['hora_real_salida', 'hora_real_retorno', 'status', 'security_guard_id', 'security_guard_name'];
+const SECURITY_GATE_PAPELETA_STATUSES = ['IN_OUTING', 'COMPLETED', 'SALIDA_EFECTUADA', 'RETORNO_REGISTRADO'];
+const PAPELETA_APPROVED_FOR_GATE = ['APPROVED', 'AUTORIZADA_JEFE', 'VALIDADA_RRHH', 'APROBADA', 'EMITIDA', 'IN_OUTING', 'SALIDA_EFECTUADA'];
+
+function previousDayYmd(ymd: string): string {
+  return new Date(Date.parse(`${String(ymd).slice(0, 10)}T12:00:00Z`) - 86400000).toISOString().slice(0, 10);
+}
+
+/**
+ * Regla DRAC: un trabajador tiene un solo horario vigente. Al asignar o cambiar horario,
+ * el nuevo rige desde su fecha de inicio; el anterior se cierra el día previo
+ * y las asignaciones que empezaban en esa fecha o después quedan reemplazadas (inactivas).
+ */
+function enforceSingleSchedule(asignaciones: any[], newAsig: any): any[] {
+  const changed: any[] = [];
+  const start = String(newAsig?.fecha_inicio || '').slice(0, 10);
+  if (!start || newAsig?.activo === false) return changed;
+  for (const a of asignaciones) {
+    if (!a || a.id === newAsig.id || a.activo === false) continue;
+    const sameWorker =
+      (newAsig.employee_id && a.employee_id === newAsig.employee_id) ||
+      (newAsig.employee_dni && a.employee_dni === newAsig.employee_dni);
+    if (!sameWorker) continue;
+    const aStart = String(a.fecha_inicio || '').slice(0, 10);
+    const aEnd = a.fecha_fin ? String(a.fecha_fin).slice(0, 10) : null;
+    if (aEnd && aEnd < start) continue;
+    if (aStart >= start) {
+      a.activo = false;
+      a.fecha_fin = aStart;
+    } else {
+      a.fecha_fin = previousDayYmd(start);
+    }
+    a.updated_at = new Date().toISOString();
+    changed.push(a);
+  }
+  return changed;
 }
 
 // Helper to read JSON files safely
@@ -812,7 +1191,66 @@ app.get('/api/zkteco/raw-punches', getPunchesHandler);
 app.get('/api/punches', getPunchesHandler);
 
 // GET /api/attendance
-app.get('/api/attendance', (req, res) => {
+app.get('/api/attendance', async (req, res) => {
+  // Modo PostgreSQL: la asistencia consolidada vive en la tabla asistencias.
+  if (isPostgresConfigured()) {
+    try {
+      const q = req.query as Record<string, any>;
+      const fechaQ = q.fecha ? String(q.fecha) : null;
+      const dniQ = q.dni ? String(q.dni) : null;
+      const result = await pgQuery<any>(
+        `SELECT a.*,
+                to_char(a.fecha, 'YYYY-MM-DD') AS fecha_txt,
+                to_char(a.t1_ingreso, 'HH24:MI') AS t1_in_txt,
+                to_char(a.t1_salida, 'HH24:MI') AS t1_out_txt,
+                to_char(a.t2_ingreso, 'HH24:MI') AS t2_in_txt,
+                to_char(a.t2_salida, 'HH24:MI') AS t2_out_txt,
+                t.nombres, t.apellido_paterno, t.apellido_materno
+           FROM asistencias a
+           LEFT JOIN trabajadores t ON t.id = a.trabajador_id
+          WHERE ($1::date IS NULL OR a.fecha = $1::date)
+            AND ($2::text IS NULL OR a.dni = $2)
+          ORDER BY a.fecha DESC
+          LIMIT 5000`,
+        [fechaQ, dniQ]
+      );
+      let rows = result.rows.map((r: any) => ({
+        id: r.id,
+        employee_id: r.trabajador_id,
+        employee_dni: r.dni,
+        employee_codigo_drac: r.codigo_drac,
+        employee_name: [r.nombres, r.apellido_paterno, r.apellido_materno].filter(Boolean).join(' ').trim(),
+        dependencia_name: r.dependencia_nombre || '',
+        direccion_organo_name: r.direccion_nombre || '',
+        area_name: r.area_nombre || '',
+        cargo_name: r.cargo_nombre || '',
+        fecha: r.fecha_txt,
+        horario_id: r.horario_id,
+        t1_real_in: r.t1_in_txt || undefined,
+        t1_real_out: r.t1_out_txt || undefined,
+        t2_real_in: r.t2_in_txt || undefined,
+        t2_real_out: r.t2_out_txt || undefined,
+        total_tardiness_minutes: Number(r.minutos_tardanza) || 0,
+        net_tardiness_minutes: Number(r.minutos_tardanza_neto) || 0,
+        total_effective_hours: Number(r.horas_efectivas) || 0,
+        status: r.estado,
+        has_papeleta: Boolean(r.tiene_papeleta),
+        is_vacation_day: Boolean(r.es_dia_vacaciones),
+        observations: r.observaciones || '',
+        record_version: r.record_version,
+        updated_at: r.updated_at,
+      }));
+      const pgClaims = getAuthClaims(req);
+      if (pgClaims && isWorkerOnlyRole(pgClaims.roles, pgClaims.primary_role)) {
+        const codes = getWorkerIdentityCodes(pgClaims);
+        rows = rows.filter((a: any) => codes.has(String(a.employee_id || '').trim()) || codes.has(String(a.employee_dni || '').trim()));
+      }
+      return res.json({ success: true, count: rows.length, data: rows });
+    } catch (err: any) {
+      console.error('[ASISTENCIA PG] Error leyendo asistencias:', err?.message || err);
+      return res.status(500).json({ success: false, message: 'No se pudo leer la asistencia desde PostgreSQL.' });
+    }
+  }
   const attendance = readJsonFile<any[]>(ATTENDANCE_FILE, []);
   const employees = readJsonFile<any[]>(EMPLOYEES_FILE, []);
   const { fecha, dni } = req.query;
@@ -841,6 +1279,280 @@ app.get('/api/attendance', (req, res) => {
     count: filtered.length,
     data: filtered,
   });
+});
+
+// ---------------------------------------------------------------------------
+// CONSOLIDACIÓN DIARIA DE ASISTENCIA: faltas, impuntualidades y justificaciones
+// ---------------------------------------------------------------------------
+function buildAttendanceCalculatorDeps() {
+  return {
+    getEmployees: () => readJsonFile<any[]>(EMPLOYEES_FILE, []),
+    getAttendance: () => readJsonFile<any[]>(ATTENDANCE_FILE, []),
+    saveAttendance: (list: any[]) => writeJsonFile(ATTENDANCE_FILE, list),
+    getAllPunches: () => readJsonFile<any[]>(RAW_PUNCHES_FILE, []),
+    savePunches: (list: any[]) => writeJsonFile(RAW_PUNCHES_FILE, list),
+    getReglas: () => readJsonFile<ReglasAsistenciaConfig | null>(REGLAS_ASISTENCIA_FILE, null),
+    getScheduleForEmployee: getScheduleForEmployeeFromLocal,
+    appendAudit: appendAuthAudit,
+    isDateClosed: (fechaYmd: string) => isPeriodClosed(fechaYmd, readJsonFile<any[]>(CLOSED_PERIODS_FILE, [])),
+    getJustification: getDayJustificationFromStore,
+  };
+}
+
+function limaTodayYmd(offsetDays = 0): string {
+  return new Date(Date.now() - 5 * 60 * 60 * 1000 + offsetDays * 86400000).toISOString().slice(0, 10);
+}
+
+function enumerateYmdRange(from: string, to: string, maxDays = 62): string[] {
+  const out: string[] = [];
+  let cursor = Date.parse(`${from}T12:00:00Z`);
+  const end = Date.parse(`${to}T12:00:00Z`);
+  while (Number.isFinite(cursor) && Number.isFinite(end) && cursor <= end && out.length < maxDays) {
+    out.push(new Date(cursor).toISOString().slice(0, 10));
+    cursor += 86400000;
+  }
+  return out;
+}
+
+let attendanceConsolidationRunning = false;
+async function runAttendanceConsolidation(from: string, to: string): Promise<number> {
+  if (attendanceConsolidationRunning) return 0;
+  attendanceConsolidationRunning = true;
+  try {
+    const employees = readJsonFile<any[]>(EMPLOYEES_FILE, []).filter(
+      (e) => e && e.id && e.active !== false && !['INACTIVO', 'CESADO', 'BAJA'].includes(String(e.estado || '').toUpperCase())
+    );
+    const pairs: Array<{ employeeId: string; fecha: string }> = [];
+    for (const fecha of enumerateYmdRange(from, to)) {
+      for (const e of employees) pairs.push({ employeeId: String(e.id), fecha });
+    }
+    if (pairs.length === 0) return 0;
+    return await consolidateAttendanceDays(pairs, buildAttendanceCalculatorDeps());
+  } finally {
+    attendanceConsolidationRunning = false;
+  }
+}
+
+const ATTENDANCE_CONSOLIDATION_DAYS_BACK = Math.min(31, Math.max(1, Number(process.env.ASISTENCIA_DIAS_CONSOLIDACION) || 7));
+/**
+ * Cierre diario de garita: papeletas con salida registrada y sin retorno de un día ya terminado
+ * pasan a SIN_RETORNO para que Control de Asistencia las revise.
+ */
+function markPapeletasSinRetorno(): number {
+  const today = limaTodayYmd(0);
+  const paps = readJsonFile<any[]>(PAPELETAS_FILE, []);
+  let changed = 0;
+  for (const p of paps) {
+    const st = String(p.status || '').toUpperCase();
+    const fecha = String(p.fecha || p.start_date || '').slice(0, 10);
+    if (!fecha || fecha >= today) continue;
+    if (!p.hora_real_salida || p.hora_real_retorno) continue;
+    if (!['IN_OUTING', 'SALIDA_EFECTUADA'].includes(st)) continue;
+    p.status = 'SIN_RETORNO';
+    p.observacion_garita = 'Sin registro de retorno en garita al cierre del día; pendiente de revisión por Control de Asistencia.';
+    p.audits = [...(Array.isArray(p.audits) ? p.audits : []), { action: 'CIERRE_SIN_RETORNO', at: new Date().toISOString(), by: 'SISTEMA' }];
+    p.updated_at = new Date().toISOString();
+    changed++;
+    if (isPostgresConfigured()) {
+      pgQuery('UPDATE papeletas SET estado = $1, updated_at = $2 WHERE id = $3', ['SIN_RETORNO', p.updated_at, p.id])
+        .catch((err: any) => console.error('[PG] Error de sincronización (sin retorno):', err?.message || err));
+    }
+  }
+  if (changed > 0) writeJsonFile(PAPELETAS_FILE, paps);
+  return changed;
+}
+
+function startAttendanceConsolidationScheduler() {
+  const run = () => {
+    try {
+      const n = markPapeletasSinRetorno();
+      if (n > 0) console.log(`[GARITA] ${n} papeleta(s) marcadas como SIN_RETORNO.`);
+    } catch (err: any) {
+      console.error('[GARITA] Error en cierre diario de papeletas:', err?.message || err);
+    }
+    return runAttendanceConsolidation(limaTodayYmd(-ATTENDANCE_CONSOLIDATION_DAYS_BACK), limaTodayYmd(0))
+      .then((n) => {
+        if (n > 0) console.log(`[ASISTENCIA] Consolidación diaria: ${n} registro(s) actualizados.`);
+      })
+      .catch((err: any) => console.error('[ASISTENCIA] Error en consolidación diaria:', err?.message || err));
+  };
+  setTimeout(run, 60 * 1000);
+  const timer = setInterval(run, 60 * 60 * 1000);
+  if (typeof (timer as any).unref === 'function') (timer as any).unref();
+}
+startAttendanceConsolidationScheduler();
+
+// POST /api/attendance/consolidate - RRHH: recalcula faltas/justificaciones de un rango de fechas
+app.post('/api/attendance/consolidate', async (req, res) => {
+  const claims = getAuthClaims(req);
+  if (!claims || !hasAnyCanonicalRole([...(claims.roles || []), claims.primary_role], HR_AND_ATTENDANCE_ROLES)) {
+    return res.status(403).json({ success: false, message: 'Acceso denegado: solo RRHH o Control de Asistencia.' });
+  }
+  const from = String(req.body?.from || limaTodayYmd(-1));
+  const to = String(req.body?.to || limaTodayYmd(0));
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(from) || !/^\d{4}-\d{2}-\d{2}$/.test(to) || from > to) {
+    return res.status(400).json({ success: false, message: 'Rango de fechas inválido (use YYYY-MM-DD).' });
+  }
+  if (enumerateYmdRange(from, to, 1000).length > 62) {
+    return res.status(400).json({ success: false, message: 'El rango máximo es de 62 días.' });
+  }
+  try {
+    const updated = await runAttendanceConsolidation(from, to);
+    return res.json({ success: true, updated, from, to });
+  } catch (err: any) {
+    return res.status(500).json({ success: false, message: err?.message || 'Error al consolidar asistencia.' });
+  }
+});
+
+// ---------------------------------------------------------------------------
+// MEMORÁNDUMS DE COMISIÓN DE SERVICIOS
+// Documento que autoriza a un trabajador a viajar fuera de la sede (dentro de la provincia
+// o a otras provincias de la región). Lo registra RRHH / Control de Asistencia y justifica esos días.
+// ---------------------------------------------------------------------------
+const MEMORANDUM_AMBITOS = ['DENTRO_PROVINCIA', 'OTRA_PROVINCIA'];
+
+function reconsolidateEmployeeRange(employeeId: string, from: string, to: string) {
+  const today = limaTodayYmd(0);
+  const end = to > today ? today : to;
+  if (!employeeId || !from || from > end) return;
+  const pairs = enumerateYmdRange(from, end, 62).map((fecha) => ({ employeeId, fecha }));
+  consolidateAttendanceDays(pairs, buildAttendanceCalculatorDeps()).catch((err: any) =>
+    console.error('[MEMORANDUM] Error recalculando asistencia:', err?.message || err)
+  );
+}
+
+function isMemorandumManager(claims: any): boolean {
+  return Boolean(claims) && hasAnyCanonicalRole([...(claims.roles || []), claims.primary_role], HR_AND_ATTENDANCE_ROLES);
+}
+
+app.get('/api/memorandums', (req, res) => {
+  let list = readJsonFile<any[]>(MEMORANDUMS_FILE, []);
+  const claims = getAuthClaims(req);
+  if (claims && isWorkerOnlyRole(claims.roles, claims.primary_role)) {
+    const codes = getWorkerIdentityCodes(claims);
+    list = list.filter(
+      (m) => codes.has(String(m.employee_id || '').trim()) || codes.has(String(m.employee_dni || '').trim())
+    );
+  }
+  list.sort((a, b) => String(b.fecha_inicio || '').localeCompare(String(a.fecha_inicio || '')));
+  return res.json({ success: true, count: list.length, data: list });
+});
+
+app.post('/api/memorandums', (req, res) => {
+  const claims = getAuthClaims(req);
+  if (!isMemorandumManager(claims)) {
+    return res.status(403).json({ success: false, message: 'Solo RRHH / Control de Asistencia registra memorándums de comisión.' });
+  }
+  const body = req.body || {};
+  const list = readJsonFile<any[]>(MEMORANDUMS_FILE, []);
+  const employees = readJsonFile<any[]>(EMPLOYEES_FILE, []);
+  const emp = employees.find((e) => e.id === body.employee_id || (body.employee_dni && e.dni === body.employee_dni));
+  const numero = String(body.numero_memorandum || '').trim();
+  const destino = String(body.destino || '').trim();
+  const fi = String(body.fecha_inicio || '').slice(0, 10);
+  const ff = String(body.fecha_fin || '').slice(0, 10);
+  const ambito = String(body.ambito || '').toUpperCase();
+
+  const errors: string[] = [];
+  if (!emp) errors.push('Seleccione un trabajador registrado.');
+  if (!numero) errors.push('Ingrese el número de memorándum.');
+  if (!destino) errors.push('Ingrese el destino de la comisión.');
+  if (!MEMORANDUM_AMBITOS.includes(ambito)) errors.push('Seleccione el ámbito: dentro de la provincia u otra provincia.');
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(fi) || !/^\d{4}-\d{2}-\d{2}$/.test(ff)) errors.push('Ingrese la fecha de inicio y de fin.');
+  else if (ff < fi) errors.push('La fecha de fin no puede ser anterior a la fecha de inicio.');
+  if (errors.length > 0 || !emp) return res.status(400).json({ success: false, message: errors.join(' ') || 'Datos incompletos.' });
+
+  const existing = body.id ? list.find((m) => m.id === body.id) : null;
+  if (existing && String(existing.status || '').toUpperCase() === 'ANULADO') {
+    return res.status(409).json({ success: false, message: 'El memorándum está anulado; registre uno nuevo.' });
+  }
+  const closed = readJsonFile<any[]>(CLOSED_PERIODS_FILE, []);
+  if (isPeriodClosed(fi, closed) || isPeriodClosed(ff, closed)) {
+    return res.status(409).json({ success: false, message: 'Las fechas pertenecen a un periodo cerrado; no se puede registrar.' });
+  }
+  const overlap = list.find(
+    (m) =>
+      m.id !== body.id &&
+      m.employee_id === emp.id &&
+      String(m.status || '').toUpperCase() === 'VIGENTE' &&
+      fi <= String(m.fecha_fin) &&
+      ff >= String(m.fecha_inicio)
+  );
+  if (overlap) {
+    return res.status(409).json({
+      success: false,
+      message: `Se cruza con el memorándum ${overlap.numero_memorandum} (${overlap.fecha_inicio} al ${overlap.fecha_fin}).`,
+    });
+  }
+
+  const now = new Date().toISOString();
+  const record = {
+    ...(existing || {}),
+    id: existing?.id || `mem-${Date.now()}`,
+    code: existing?.code || nextInstitutionalCode('MEM', list),
+    numero_memorandum: numero,
+    employee_id: emp.id,
+    employee_dni: emp.dni,
+    employee_name: normalizePersonName(`${emp.first_name || ''} ${emp.last_name || ''}`),
+    dependencia_name: emp.dependencia_name || '',
+    area_name: emp.area_name || '',
+    cargo: emp.position || emp.cargo || '',
+    fecha_inicio: fi,
+    fecha_fin: ff,
+    destino,
+    ambito,
+    motivo: String(body.motivo || '').trim(),
+    status: 'VIGENTE',
+    registered_by: existing?.registered_by || claims?.username || null,
+    created_at: existing?.created_at || now,
+    updated_at: now,
+    record_version: (Number(existing?.record_version) || 0) + 1,
+  };
+  if (existing) list[list.indexOf(existing)] = record;
+  else list.unshift(record);
+  writeJsonFile(MEMORANDUMS_FILE, list);
+
+  const fromRe = existing && existing.fecha_inicio < fi ? existing.fecha_inicio : fi;
+  const toRe = existing && existing.fecha_fin > ff ? existing.fecha_fin : ff;
+  reconsolidateEmployeeRange(emp.id, fromRe, toRe);
+
+  return res.status(existing ? 200 : 201).json({
+    success: true,
+    message: existing ? 'Memorándum actualizado.' : 'Memorándum registrado.',
+    data: record,
+  });
+});
+
+// PUT /api/memorandums/:id - solo anulación (se conserva el registro para auditoría)
+app.put('/api/memorandums/:id', (req, res) => {
+  const claims = getAuthClaims(req);
+  if (!isMemorandumManager(claims)) {
+    return res.status(403).json({ success: false, message: 'Solo RRHH / Control de Asistencia puede anular memorándums.' });
+  }
+  const list = readJsonFile<any[]>(MEMORANDUMS_FILE, []);
+  const idx = list.findIndex((m) => m.id === req.params.id);
+  if (idx === -1) return res.status(404).json({ success: false, message: 'Memorándum no encontrado.' });
+  if (String(req.body?.status || '').toUpperCase() !== 'ANULADO') {
+    return res.status(400).json({ success: false, message: 'Para cambiar datos registre de nuevo el formulario; aquí solo se anula.' });
+  }
+  const motivoAnulacion = String(req.body?.motivo_anulacion || '').trim();
+  if (!motivoAnulacion) return res.status(400).json({ success: false, message: 'Indique el motivo de la anulación.' });
+  const closed = readJsonFile<any[]>(CLOSED_PERIODS_FILE, []);
+  if (isPeriodClosed(list[idx].fecha_inicio, closed)) {
+    return res.status(409).json({ success: false, message: 'El memorándum pertenece a un periodo cerrado.' });
+  }
+  list[idx] = {
+    ...list[idx],
+    status: 'ANULADO',
+    motivo_anulacion: motivoAnulacion,
+    anulado_por: claims?.username || null,
+    anulado_at: new Date().toISOString(),
+    updated_at: new Date().toISOString(),
+    record_version: (Number(list[idx].record_version) || 0) + 1,
+  };
+  writeJsonFile(MEMORANDUMS_FILE, list);
+  reconsolidateEmployeeRange(list[idx].employee_id, list[idx].fecha_inicio, list[idx].fecha_fin);
+  return res.json({ success: true, message: 'Memorándum anulado.', data: list[idx] });
 });
 
 // GET/POST /api/attendance/closed-periods - Protección de períodos históricos cerrados
@@ -1424,6 +2136,127 @@ const handleGetEmployees = (req: express.Request, res: express.Response) => {
   return res.json({ success: true, count: employees.length, data: employees });
 };
 
+// ---------------------------------------------------------------------------
+// PRIMER SÚPER ADMINISTRADOR PROTEGIDO Y CUENTAS DE USUARIO (dic-2026)
+//  - El primer Súper Admin (el registrado primero en la base de datos) no puede ser deshabilitado,
+//    ni perder el perfil SUPER_ADMIN, ni otra persona puede cambiar su contraseña.
+//  - Perfiles, contraseña y usuario de acceso solo los cambian los administradores.
+//  - Ningún trabajador se elimina (se deshabilita) para conservar el historial.
+// ---------------------------------------------------------------------------
+let firstSuperAdminDbRef: { trabajador_id?: string | null; username?: string | null } | null = null;
+
+async function refreshFirstSuperAdminFromDb(): Promise<void> {
+  if (!isPostgresConfigured()) return;
+  const sqlBase = `SELECT username, trabajador_id FROM usuarios
+     WHERE 'SUPER_ADMIN' = ANY(roles) OR primary_role IN ('SUPER_ADMIN', 'ADMIN_GENERAL')`;
+  try {
+    const r = await pgQuery<any>(`${sqlBase} ORDER BY created_at ASC NULLS LAST, id ASC LIMIT 1`);
+    firstSuperAdminDbRef = r.rows[0] || null;
+  } catch {
+    try {
+      const r = await pgQuery<any>(`${sqlBase} ORDER BY id ASC LIMIT 1`);
+      firstSuperAdminDbRef = r.rows[0] || null;
+    } catch (err: any) {
+      console.error('[AUTH] No se pudo identificar al primer Súper Administrador en PostgreSQL:', err?.message || err);
+    }
+  }
+}
+/** Migración única: el perfil RRHH fue eliminado; sus usuarios pasan a TRABAJADOR. */
+function migrateRemovedRrhhProfile(): void {
+  try {
+    const employees = readJsonFile<any[]>(EMPLOYEES_FILE, []);
+    let changed = 0;
+    for (const e of employees) {
+      const roles = Array.isArray(e.assigned_roles) ? e.assigned_roles : [];
+      const hadRrhh = roles.some((r: any) => ['RRHH', 'HR_ADMIN'].includes(String(r).toUpperCase())) || ['RRHH', 'HR_ADMIN'].includes(String(e.role || '').toUpperCase());
+      if (!hadRrhh) continue;
+      e.assigned_roles = Array.from(new Set(roles.map((r: any) => (['RRHH', 'HR_ADMIN'].includes(String(r).toUpperCase()) ? 'TRABAJADOR' : r))));
+      if (['RRHH', 'HR_ADMIN'].includes(String(e.role || '').toUpperCase())) e.role = 'TRABAJADOR';
+      changed++;
+    }
+    if (changed > 0) {
+      writeJsonFile(EMPLOYEES_FILE, employees);
+      console.log(`[ROLES] ${changed} usuario(s) con perfil RRHH pasaron a TRABAJADOR.`);
+    }
+  } catch (err: any) {
+    console.error('[ROLES] Error migrando perfil RRHH:', err?.message || err);
+  }
+  if (isPostgresConfigured()) {
+    pgQuery(
+      `UPDATE usuarios
+          SET roles = ARRAY(SELECT DISTINCT CASE WHEN r IN ('RRHH', 'HR_ADMIN') THEN 'TRABAJADOR' ELSE r END FROM unnest(roles) AS r),
+              primary_role = CASE WHEN primary_role IN ('RRHH', 'HR_ADMIN') THEN 'TRABAJADOR' ELSE primary_role END
+        WHERE 'RRHH' = ANY(roles) OR 'HR_ADMIN' = ANY(roles) OR primary_role IN ('RRHH', 'HR_ADMIN')`
+    ).catch((err: any) => console.error('[ROLES] Error migrando perfil RRHH en PostgreSQL:', err?.message || err));
+  }
+}
+migrateRemovedRrhhProfile();
+refreshFirstSuperAdminFromDb();
+setInterval(() => { refreshFirstSuperAdminFromDb(); }, 10 * 60 * 1000).unref?.();
+
+function isFirstSuperAdmin(emp: any, employees: any[]): boolean {
+  if (!emp) return false;
+  if (firstSuperAdminDbRef) {
+    return (
+      (Boolean(firstSuperAdminDbRef.trabajador_id) && String(firstSuperAdminDbRef.trabajador_id) === String(emp.id)) ||
+      (Boolean(firstSuperAdminDbRef.username) && String(firstSuperAdminDbRef.username).toLowerCase() === String(emp.username || '').toLowerCase())
+    );
+  }
+  const admins = employees
+    .filter((e) => employeeHasRole(e, 'SUPER_ADMIN'))
+    .sort((x, y) => String(x.created_at || '9999').localeCompare(String(y.created_at || '9999')) || String(x.id).localeCompare(String(y.id)));
+  return admins.length > 0 && admins[0].id === emp.id;
+}
+
+const ACCOUNT_FIELDS = ['assigned_roles', 'role', 'password', 'password_hash', 'password_salt', 'username', 'user_active', 'account_status'];
+
+function payloadDisablesEmployee(body: any): boolean {
+  if (body.active === false || body.activo === false || body.user_active === false) return true;
+  const st = String(body.estado || body.status || body.account_status || '').toUpperCase();
+  return ['INACTIVO', 'INACTIVE', 'CESADO', 'BAJA', 'DESHABILITADO', 'DISABLED'].includes(st);
+}
+
+/** Devuelve un mensaje de rechazo o null si el cambio sobre la cuenta está permitido. */
+function guardEmployeeAccountChange(req: express.Request, existing: any, body: any, employees: any[]): string | null {
+  if (!existing) {
+    // Alta nueva: perfiles y credenciales solo los asigna un administrador.
+    const claims = getAuthClaims(req);
+    const isAdmin = Boolean(claims) && hasAnyCanonicalRole([...(claims!.roles || []), claims!.primary_role], GLOBAL_ADMIN_ROLES);
+    if (!isAdmin) {
+      for (const f of ['assigned_roles', 'role', 'password', 'password_hash', 'password_salt']) delete body[f];
+    }
+    return null;
+  }
+  const claims = getAuthClaims(req);
+  const actorRoles = claims ? [...(claims.roles || []), claims.primary_role] : [];
+  const isAdmin = hasAnyCanonicalRole(actorRoles, GLOBAL_ADMIN_ROLES);
+  const actor = claims ? findActorEmployee(claims, employees) : null;
+  const isSelf = Boolean(actor) && actor.id === existing.id;
+
+  const changesAccount = ACCOUNT_FIELDS.some(
+    (f) => f in body && JSON.stringify(body[f] ?? null) !== JSON.stringify(existing[f] ?? null)
+  );
+  if (changesAccount && !isAdmin) {
+    return 'Solo los administradores pueden cambiar perfiles, usuario o contraseña.';
+  }
+  if (isFirstSuperAdmin(existing, employees)) {
+    if (payloadDisablesEmployee(body)) {
+      return 'El primer Súper Administrador del sistema no puede ser deshabilitado.';
+    }
+    if ('assigned_roles' in body || 'role' in body) {
+      const nextRoles = normalizeRoleList(body.assigned_roles ?? existing.assigned_roles, body.role ?? existing.role);
+      if (!nextRoles.includes('SUPER_ADMIN')) return 'No se puede quitar el perfil Súper Administrador al primer Súper Administrador.';
+    }
+    const changesPassword = ['password', 'password_hash', 'password_salt'].some(
+      (f) => f in body && JSON.stringify(body[f] ?? null) !== JSON.stringify(existing[f] ?? null)
+    );
+    if (changesPassword && !isSelf) {
+      return 'Solo el primer Súper Administrador puede cambiar su propia contraseña.';
+    }
+  }
+  return null;
+}
+
 const handleSaveEmployee = (req: express.Request, res: express.Response) => {
   const employees = readJsonFile<any[]>(EMPLOYEES_FILE, []);
   const body = req.body || {};
@@ -1460,6 +2293,8 @@ const handleSaveEmployee = (req: express.Request, res: express.Response) => {
 
   const existingIdx = employees.findIndex((e) => e.id === body.id || (cleanDni && e.dni === cleanDni));
   const existing = existingIdx >= 0 ? employees[existingIdx] : undefined;
+  const accountGuard = guardEmployeeAccountChange(req, existing, body, employees);
+  if (accountGuard) return res.status(403).json({ success: false, message: accountGuard });
   const normalized: any = normalizeEmployeePayload(body, existing);
   normalized.record_version = (Number(existing?.record_version) || 0) + 1;
 
@@ -1490,6 +2325,8 @@ const handleUpdateEmployee = (req: express.Request, res: express.Response) => {
     return res.status(404).json({ success: false, message: 'Trabajador no encontrado.' });
   }
 
+  const accountGuard = guardEmployeeAccountChange(req, employees[idx], req.body || {}, employees);
+  if (accountGuard) return res.status(403).json({ success: false, message: accountGuard });
   const normalized: any = normalizeEmployeePayload(req.body, employees[idx]);
   normalized.record_version = (Number(employees[idx]?.record_version) || 1) + 1;
   employees[idx] = { ...employees[idx], ...normalized };
@@ -2174,14 +3011,8 @@ app.post('/api/asignacion-horarios', (req, res) => {
   };
 
   // Si es permanente o nueva asignación activa para el mismo trabajador, desactivar la anterior
-  if (newAsignacion.activo && newAsignacion.tipo_asignacion === 'PERMANENTE') {
-    asignaciones.forEach((a) => {
-      if (a.employee_dni === newAsignacion.employee_dni && a.tipo_asignacion === 'PERMANENTE' && a.id !== newAsignacion.id) {
-        a.activo = false;
-        a.fecha_fin = newAsignacion.fecha_inicio;
-      }
-    });
-  }
+  // Un solo horario vigente: el nuevo rige desde su fecha de inicio y el anterior se cierra el día previo.
+  const closedPrevAsigs = enforceSingleSchedule(asignaciones, newAsignacion);
 
   const existingIdx = asignaciones.findIndex((a) => a.id === newAsignacion.id);
   const nextVer = existingIdx >= 0 ? (Number(asignaciones[existingIdx].record_version) || 1) + 1 : 1;
@@ -2192,6 +3023,14 @@ app.post('/api/asignacion-horarios', (req, res) => {
     asignaciones.unshift(newAsignacion);
   }
   writeJsonFile(ASIGNACIONES_FILE, asignaciones);
+  if (isPostgresConfigured()) {
+    for (const prevAsig of closedPrevAsigs) {
+      pgQuery(
+        'UPDATE asignacion_horarios SET fecha_fin = $2::date, activo = $3, updated_at = CURRENT_TIMESTAMP WHERE id = $1',
+        [prevAsig.id, prevAsig.fecha_fin || null, prevAsig.activo !== false]
+      ).catch((err: any) => console.error('[PG] Error cerrando horario anterior:', err?.message || err));
+    }
+  }
 
   if (isPostgresConfigured()) {
     pgQuery(
@@ -2229,7 +3068,16 @@ app.put('/api/asignacion-horarios/:id', (req, res) => {
     updated_at: new Date().toISOString(),
     record_version: nextVer,
   };
+  const closedPrevPutAsigs = enforceSingleSchedule(asignaciones, asignaciones[idx]);
   writeJsonFile(ASIGNACIONES_FILE, asignaciones);
+  if (isPostgresConfigured()) {
+    for (const prevAsig of closedPrevPutAsigs) {
+      pgQuery(
+        'UPDATE asignacion_horarios SET fecha_fin = $2::date, activo = $3, updated_at = CURRENT_TIMESTAMP WHERE id = $1',
+        [prevAsig.id, prevAsig.fecha_fin || null, prevAsig.activo !== false]
+      ).catch((err: any) => console.error('[PG] Error cerrando horario anterior:', err?.message || err));
+    }
+  }
 
   if (isPostgresConfigured()) {
     pgQuery(
@@ -2270,7 +3118,11 @@ app.post('/api/asignacion-horarios/bulk', (req, res) => {
   const employees = readJsonFile<any[]>(EMPLOYEES_FILE, []);
   const horarios = readJsonFile<any[]>(HORARIOS_FILE, []);
 
-  const hor = horarios.find((h) => h.id === horario_id || h.code === horario_id) || horarios[0];
+  const hor = horarios.find((h) => h.id === horario_id || h.code === horario_id);
+  if (!hor) {
+    return res.status(404).json({ success: false, message: 'Horario no encontrado: seleccione un horario registrado.' });
+  }
+  const closedPrevBulk: any[] = [];
   const dnis: string[] = Array.isArray(employee_dnis) ? employee_dnis : [];
   let addedCount = 0;
 
@@ -2306,11 +3158,20 @@ app.post('/api/asignacion-horarios/bulk', (req, res) => {
       });
     }
 
-    asignaciones.unshift(newAsig);
+    closedPrevBulk.push(...enforceSingleSchedule(asignaciones, newAsig));
+      asignaciones.unshift(newAsig);
     addedCount++;
   }
 
   writeJsonFile(ASIGNACIONES_FILE, asignaciones);
+  if (isPostgresConfigured()) {
+    for (const prevAsig of closedPrevBulk) {
+      pgQuery(
+        'UPDATE asignacion_horarios SET fecha_fin = $2::date, activo = $3, updated_at = CURRENT_TIMESTAMP WHERE id = $1',
+        [prevAsig.id, prevAsig.fecha_fin || null, prevAsig.activo !== false]
+      ).catch((err: any) => console.error('[PG] Error cerrando horario anterior:', err?.message || err));
+    }
+  }
   return res.json({
     success: true,
     message: `Se asignó el horario "${hor.name}" a ${addedCount} trabajadores exitosamente.`,
@@ -2338,6 +3199,16 @@ app.get('/api/papeletas', (req, res) => {
 app.post('/api/papeletas', (req, res) => {
   const paps = readJsonFile<any[]>(PAPELETAS_FILE, []);
   const body = req.body || {};
+  // Las horas reales de salida/retorno solo las registra Vigilancia (PUT); nunca al crear o reenviar la papeleta.
+  {
+    const prevForGate = body.id ? paps.find((x: any) => x.id === body.id) : null;
+    delete body.hora_real_salida;
+    delete body.hora_real_retorno;
+    if (prevForGate) {
+      body.hora_real_salida = prevForGate.hora_real_salida ?? null;
+      body.hora_real_retorno = prevForGate.hora_real_retorno ?? null;
+    }
+  }
   const authClaims = getAuthClaims(req);
   if (authClaims && isWorkerOnlyRole(authClaims.roles, authClaims.primary_role)) {
     if (body.employee_id && body.employee_id !== authClaims.trabajador_id) {
@@ -2355,6 +3226,30 @@ app.post('/api/papeletas', (req, res) => {
     }
     if (!prevOwn) body.status = 'PENDING_BOSS';
     else if (body.status !== undefined && !WORKER_ALLOWED_STATUS.includes(String(body.status))) body.status = prevOwn.status;
+  }
+
+  // Un POST con id existente no puede usarse para aprobar/rechazar sin autoridad (jefe inmediato, encargado o RRHH).
+  const postPrev = body.id ? paps.find((x: any) => x.id === body.id) : null;
+  if (postPrev && body.status !== undefined && String(body.status) !== String(postPrev.status)) {
+    const postClaims = getAuthClaims(req);
+    const ownerChange = Boolean(postClaims && postPrev.employee_id === postClaims.trabajador_id);
+    if (ownerChange) {
+      if (!['ANULADA', 'DRAFT', 'PENDING_BOSS', 'SOLICITADA'].includes(String(body.status).toUpperCase())) {
+        return res.status(403).json({ success: false, message: 'No puede aprobar ni cambiar el estado de su propia papeleta.' });
+      }
+    } else {
+      const authz = canActorApproveRequest({
+        claims: postClaims,
+        requesterEmployeeId: postPrev.employee_id,
+        requesterDni: postPrev.employee_dni,
+        fecha: postPrev.fecha || postPrev.start_date,
+        kind: 'PAPELETA',
+        currentStatus: String(postPrev.status || ''),
+        newStatus: String(body.status || ''),
+      });
+      if (!authz.allowed) return res.status(403).json({ success: false, message: authz.reason });
+      if (authz.promoteTo) body.status = authz.promoteTo;
+    }
   }
 
   const newPap = {
@@ -2414,8 +3309,88 @@ app.put('/api/papeletas/:id', (req, res) => {
   const incoming: any = { ...(req.body || {}) };
   for (const f of ['id', 'code', 'employee_id', 'employee_dni', 'created_at', 'created_by', 'created_by_role', 'record_version', 'audits']) delete incoming[f];
   const statusChanging = incoming.status !== undefined && String(incoming.status) !== String(paps[idx].status);
-  if (statusChanging && putClaims && paps[idx].employee_id === putClaims.trabajador_id && String(incoming.status) !== 'ANULADA') {
+  if (statusChanging && putClaims && paps[idx].employee_id === putClaims.trabajador_id && !['ANULADA', 'DRAFT', 'PENDING_BOSS', 'SOLICITADA'].includes(String(incoming.status).toUpperCase())) {
     return res.status(403).json({ success: false, message: 'No puede aprobar ni cambiar el estado de su propia papeleta.' });
+  }
+  // Reglas de autoridad (servidor): vigilancia solo registra horas reales; aprobar/rechazar solo jefe inmediato, encargado o RRHH.
+  const putRoles = [...(putClaims?.roles || []), putClaims?.primary_role].filter(Boolean) as string[];
+  // Solo Vigilancia registra hora real de salida/retorno y los estados de garita.
+  const isGateOnly = hasAnyCanonicalRole(putRoles, ['VIGILANCIA']);
+  const currentPapStatus = String(paps[idx].status || '').toUpperCase();
+  if (!isGateOnly) {
+    const gateTimeKeys = ['hora_real_salida', 'hora_real_retorno'].filter(
+      (k) => k in incoming && String(incoming[k] ?? '') !== String(paps[idx][k] ?? '')
+    );
+    const gateStatus = statusChanging && (SECURITY_GATE_PAPELETA_STATUSES.includes(String(incoming.status).toUpperCase()) || String(incoming.status).toUpperCase() === 'SIN_RETORNO');
+    if (gateTimeKeys.length > 0 || gateStatus) {
+      if (!hasAnyCanonicalRole(putRoles, GLOBAL_ADMIN_ROLES)) {
+        return res.status(403).json({ success: false, message: 'Solo Vigilancia registra la hora de salida y retorno de las papeletas.' });
+      }
+      const motivoCorreccion = String(incoming.motivo_correccion || '').trim();
+      if (motivoCorreccion.length < 5) {
+        return res.status(400).json({ success: false, message: 'Para corregir horas de garita indique el motivo de la corrección (mínimo 5 caracteres).' });
+      }
+      const correccion = {
+        action: 'CORRECCION_HORA_GARITA',
+        at: new Date().toISOString(),
+        by: putClaims?.username || putClaims?.sub || null,
+        by_role: putClaims?.primary_role || null,
+        motivo: motivoCorreccion,
+        antes: { hora_real_salida: paps[idx].hora_real_salida ?? null, hora_real_retorno: paps[idx].hora_real_retorno ?? null, status: paps[idx].status ?? null },
+        despues: { hora_real_salida: incoming.hora_real_salida ?? paps[idx].hora_real_salida ?? null, hora_real_retorno: incoming.hora_real_retorno ?? paps[idx].hora_real_retorno ?? null, status: incoming.status ?? paps[idx].status ?? null },
+      };
+      incoming.audits = [...(Array.isArray(paps[idx].audits) ? paps[idx].audits : []), correccion];
+      delete incoming.motivo_correccion;
+      try {
+        const auditLogs = readJsonFile<any[]>(AUDIT_LOGS_FILE, []);
+        auditLogs.unshift({ id: `audit-${Date.now()}`, entity: 'papeleta', entity_id: paps[idx].id, code: paps[idx].code, ...correccion });
+        writeJsonFile(AUDIT_LOGS_FILE, auditLogs.slice(0, 5000));
+      } catch (err: any) {
+        console.error('[AUDIT] No se pudo registrar la corrección de garita:', err?.message || err);
+      }
+      // La corrección del administrador no pasa por el flujo de aprobación.
+      const nextVerFix = (Number(paps[idx].record_version) || 1) + 1;
+      paps[idx] = { ...paps[idx], ...incoming, updated_at: new Date().toISOString(), record_version: nextVerFix };
+      writeJsonFile(PAPELETAS_FILE, paps);
+      if (isPostgresConfigured()) {
+        pgQuery(
+          'UPDATE papeletas SET estado = $1, hora_real_salida = $2::time, hora_real_retorno = $3::time, updated_at = $4 WHERE id = $5',
+          [paps[idx].status, paps[idx].hora_real_salida || null, paps[idx].hora_real_retorno || null, paps[idx].updated_at, paps[idx].id]
+        ).catch((err: any) => console.error('[PG] Error de sincronización (corrección garita):', err?.message || err));
+      }
+      return res.json({ success: true, message: 'Corrección registrada en auditoría.', data: paps[idx] });
+    }
+  }
+  const isPapOwner = Boolean(putClaims && paps[idx].employee_id === putClaims.trabajador_id);
+  if (isGateOnly) {
+    const extraFields = Object.keys(incoming).filter((k) => !SECURITY_GATE_PAPELETA_FIELDS.includes(k));
+    if (extraFields.length > 0) {
+      return res.status(403).json({ success: false, message: 'Vigilancia solo puede registrar la hora real de salida y de retorno.' });
+    }
+    if (!PAPELETA_APPROVED_FOR_GATE.includes(currentPapStatus)) {
+      return res.status(409).json({ success: false, message: 'La papeleta aún no está aprobada; vigilancia no puede registrar la salida.' });
+    }
+    if (statusChanging && !SECURITY_GATE_PAPELETA_STATUSES.includes(String(incoming.status).toUpperCase())) {
+      return res.status(403).json({ success: false, message: 'Vigilancia solo puede marcar la salida o el retorno de la papeleta.' });
+    }
+    incoming.security_guard_id = putClaims?.trabajador_id || null;
+    incoming.security_guard_name = putClaims?.username || null;
+  } else if (isPapOwner) {
+    if (!statusChanging && !['DRAFT', 'PENDING_BOSS', 'PENDIENTE_JEFE'].includes(currentPapStatus)) {
+      return res.status(409).json({ success: false, message: 'La papeleta ya fue tramitada; no puede modificarse.' });
+    }
+  } else {
+    const authz = canActorApproveRequest({
+      claims: putClaims,
+      requesterEmployeeId: paps[idx].employee_id,
+      requesterDni: paps[idx].employee_dni,
+      fecha: paps[idx].fecha,
+      kind: 'PAPELETA',
+      currentStatus: currentPapStatus,
+      newStatus: statusChanging ? String(incoming.status) : '__EDICION__',
+    });
+    if (!authz.allowed) return res.status(403).json({ success: false, message: authz.reason });
+    if (authz.promoteTo) incoming.status = authz.promoteTo;
   }
   if (statusChanging) {
     incoming.status_changed_by = putClaims?.username || putClaims?.sub || null;
@@ -2495,6 +3470,48 @@ app.post('/api/vacaciones', (req, res) => {
     else if (body.status !== undefined && !WORKER_ALLOWED_STATUS.includes(String(body.status))) body.status = prevOwn.status;
   }
 
+  // Un POST con id existente no puede usarse para aprobar/rechazar sin autoridad (jefe inmediato, encargado o RRHH).
+  const postPrev = body.id ? vacs.find((x: any) => x.id === body.id) : null;
+  if (postPrev && body.status !== undefined && String(body.status) !== String(postPrev.status)) {
+    const postClaims = getAuthClaims(req);
+    const ownerChange = Boolean(postClaims && postPrev.employee_id === postClaims.trabajador_id);
+    if (ownerChange) {
+      if (!['ANULADA', 'DRAFT', 'PENDING_BOSS', 'SOLICITADA'].includes(String(body.status).toUpperCase())) {
+        return res.status(403).json({ success: false, message: 'No puede aprobar ni cambiar el estado de sus propias vacaciones.' });
+      }
+    } else {
+      const authz = canActorApproveRequest({
+        claims: postClaims,
+        requesterEmployeeId: postPrev.employee_id,
+        requesterDni: postPrev.employee_dni,
+        fecha: postPrev.fecha || postPrev.start_date,
+        kind: 'VACACION',
+        currentStatus: String(postPrev.status || ''),
+        newStatus: String(body.status || ''),
+      });
+      if (!authz.allowed) return res.status(403).json({ success: false, message: authz.reason });
+      if (authz.promoteTo) body.status = authz.promoteTo;
+    }
+  }
+
+  // Saldo y superposición de vacaciones validados en el servidor (no solo en pantalla).
+  const postVacStatus = String(body.status || 'SOLICITADA').toUpperCase();
+  if (!['ANULADA', 'CANCELADA', 'RECHAZADA'].includes(postVacStatus)) {
+    const vacEmp = readJsonFile<any[]>(EMPLOYEES_FILE, []).find((e) => e.id === body.employee_id || (body.employee_dni && e.dni === body.employee_dni))
+      || { id: body.employee_id, dni: body.employee_dni };
+    if (!body.employee_dni && vacEmp?.dni) body.employee_dni = vacEmp.dni;
+    const check = validateVacationRequestServer({
+      employee: vacEmp,
+      startDate: body.start_date,
+      endDate: body.end_date,
+      periodYear: body.period_year,
+      existing: vacs,
+      excludeId: body.id,
+    });
+    if (!check.valid) return res.status(400).json({ success: false, message: check.message });
+    body.total_days = check.requestedDays;
+  }
+
   const newVac = {
     ...body,
     id: body.id || `vac-${Date.now()}`,
@@ -2535,8 +3552,46 @@ app.put('/api/vacaciones/:id', (req, res) => {
   const incoming: any = { ...(req.body || {}) };
   for (const f of ['id', 'code', 'employee_id', 'employee_dni', 'created_at', 'created_by', 'created_by_role', 'record_version', 'audits']) delete incoming[f];
   const statusChanging = incoming.status !== undefined && String(incoming.status) !== String(vacs[idx].status);
-  if (statusChanging && putClaims && vacs[idx].employee_id === putClaims.trabajador_id && String(incoming.status) !== 'ANULADA') {
+  if (statusChanging && putClaims && vacs[idx].employee_id === putClaims.trabajador_id && !['ANULADA', 'DRAFT', 'PENDING_BOSS', 'SOLICITADA'].includes(String(incoming.status).toUpperCase())) {
     return res.status(403).json({ success: false, message: 'No puede aprobar ni cambiar el estado de sus propias vacaciones.' });
+  }
+  // Reglas de autoridad (servidor): aprobar/observar/rechazar solo jefe inmediato, encargado o RRHH; saldo validado.
+  const vacPutRoles = [...(putClaims?.roles || []), putClaims?.primary_role].filter(Boolean) as string[];
+  const isVacOwner = Boolean(putClaims && vacs[idx].employee_id === putClaims.trabajador_id);
+  const currentVacStatus = String(vacs[idx].status || '').toUpperCase();
+  if (isVacOwner && !hasAnyCanonicalRole(vacPutRoles, HR_AND_ATTENDANCE_ROLES)) {
+    if (!statusChanging && !['SOLICITADA', 'OBSERVADA'].includes(currentVacStatus)) {
+      return res.status(409).json({ success: false, message: 'La solicitud ya fue tramitada; no puede modificarse.' });
+    }
+  } else if (!isVacOwner) {
+    const authz = canActorApproveRequest({
+      claims: putClaims,
+      requesterEmployeeId: vacs[idx].employee_id,
+      requesterDni: vacs[idx].employee_dni,
+      fecha: vacs[idx].start_date,
+      kind: 'VACACION',
+      currentStatus: currentVacStatus,
+      newStatus: statusChanging ? String(incoming.status) : '__EDICION__',
+    });
+    if (!authz.allowed) return res.status(403).json({ success: false, message: authz.reason });
+    if (authz.promoteTo) incoming.status = authz.promoteTo;
+  }
+  const newStart = incoming.start_date ?? vacs[idx].start_date;
+  const newEnd = incoming.end_date ?? vacs[idx].end_date;
+  const finalVacStatus = String(incoming.status ?? vacs[idx].status ?? '').toUpperCase();
+  if ((newStart !== vacs[idx].start_date || newEnd !== vacs[idx].end_date) && !['ANULADA', 'CANCELADA', 'RECHAZADA'].includes(finalVacStatus)) {
+    const vacEmp = readJsonFile<any[]>(EMPLOYEES_FILE, []).find((e) => e.id === vacs[idx].employee_id || e.dni === vacs[idx].employee_dni)
+      || { id: vacs[idx].employee_id, dni: vacs[idx].employee_dni };
+    const check = validateVacationRequestServer({
+      employee: vacEmp,
+      startDate: newStart,
+      endDate: newEnd,
+      periodYear: incoming.period_year ?? vacs[idx].period_year,
+      existing: vacs,
+      excludeId: vacs[idx].id,
+    });
+    if (!check.valid) return res.status(400).json({ success: false, message: check.message });
+    incoming.total_days = check.requestedDays;
   }
   if (statusChanging) {
     incoming.status_changed_by = putClaims?.username || putClaims?.sub || null;
@@ -3153,6 +4208,7 @@ async function integrateRealPunchesIntoSystem(
       getReglas: () => readJsonFile<ReglasAsistenciaConfig | null>(REGLAS_ASISTENCIA_FILE, null),
       getScheduleForEmployee: getScheduleForEmployeeFromLocal,
       isDateClosed: (fechaYmd: string) => isPeriodClosed(fechaYmd, readJsonFile<any[]>(CLOSED_PERIODS_FILE, [])),
+      getJustification: getDayJustificationFromStore,
       appendAudit: appendAuthAudit,
     }).catch((err: any) => console.error('[PG] Error de sincronización (M4):', err?.message || err));
   }
@@ -5273,6 +6329,7 @@ const handleAssignEmployeeToPunch = async (req: express.Request, res: express.Re
       getReglas: () => readJsonFile<ReglasAsistenciaConfig | null>(REGLAS_ASISTENCIA_FILE, null),
       getScheduleForEmployee: getScheduleForEmployeeFromLocal,
       isDateClosed: (fechaYmd: string) => isPeriodClosed(fechaYmd, readJsonFile<any[]>(CLOSED_PERIODS_FILE, [])),
+      getJustification: getDayJustificationFromStore,
       appendAudit: appendAuthAudit,
     }).catch((err: any) => console.error('[PG] Error de sincronización (M4):', err?.message || err));
   }
@@ -6281,6 +7338,7 @@ app.post('/api/zkteco/device-users/link', async (req, res) => {
           getReglas: () => readJsonFile<ReglasAsistenciaConfig | null>(REGLAS_ASISTENCIA_FILE, null),
           getScheduleForEmployee: getScheduleForEmployeeFromLocal,
       isDateClosed: (fechaYmd: string) => isPeriodClosed(fechaYmd, readJsonFile<any[]>(CLOSED_PERIODS_FILE, [])),
+      getJustification: getDayJustificationFromStore,
           appendAudit: appendAuthAudit,
         }).catch((err: any) => console.error('[PG] Error de sincronización (M4):', err?.message || err));
 
@@ -7454,6 +8512,7 @@ registerMarcacionesRoutes(app, {
   readRejectedAdms: () => readJsonFile<AdmsRejectedEventRecord[]>(ADMS_REJECTED_FILE, []),
   getScheduleForEmployee: getScheduleForEmployeeFromLocal,
       isDateClosed: (fechaYmd: string) => isPeriodClosed(fechaYmd, readJsonFile<any[]>(CLOSED_PERIODS_FILE, [])),
+      getJustification: getDayJustificationFromStore,
   appendAudit: appendAuthAudit,
 });
 

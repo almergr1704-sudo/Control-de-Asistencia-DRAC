@@ -111,13 +111,13 @@ export const PapeletasModule: React.FC<PapeletasModuleProps> = ({
     activeRole === 'VIGILANCIA';
 
   const isStrictWorker = activeRole === 'TRABAJADOR';
-  const isBossRole = activeRole === 'JEFE_AREA' || activeRole === 'DIRECTOR_DEPENDENCIA';
+  // Jefa de RRHH: visto bueno de jefatura para su oficina (vale por ambos pasos) y visto bueno RRHH para todos.
+  const isBossRole = activeRole === 'JEFE_AREA' || activeRole === 'DIRECTOR_DEPENDENCIA' || activeRole === 'JEFE_RRHH';
+  // Control de Asistencia no aprueba papeletas.
   const isHRAdmin =
-    activeRole === 'RRHH' ||
     activeRole === 'JEFE_RRHH' ||
     activeRole === 'SUPER_ADMIN' ||
-    activeRole === 'ADMINISTRADOR_SISTEMA' ||
-    activeRole === 'CONTROL_ASISTENCIA';
+    activeRole === 'ADMINISTRADOR_SISTEMA';
 
   // Active Encargaturas where current user is the encargado temporal
   const activeEncargaturasAsEncargado = useMemo(() => {

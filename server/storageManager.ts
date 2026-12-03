@@ -98,6 +98,7 @@ const DATA_ENTITY_FILES = [
   'papeletas.json',
   'vacaciones.json',
   'encargaturas.json',
+  'memorandums.json',
   'push-logs.json',
   'audit-logs.json',
   'closed-periods.json',

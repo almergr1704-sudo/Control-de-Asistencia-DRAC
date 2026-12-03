@@ -133,12 +133,12 @@ export function getImmediateBossForEmployee(params: {
   // Fallback si no tiene supervisor explícito
   return {
     bossEmployee: null,
-    bossName: requester.supervisor_name || 'Jefe Inmediato Directo',
-    bossDni: '10000003',
-    bossId: requester.supervisor_id || 'emp-03',
+    bossName: requester.supervisor_name || '',
+    bossDni: '',
+    bossId: requester.supervisor_id || '',
     isEncargado: false,
     bossFunction: 'Jefe Titular',
-    reason: 'Jefatura Jerárquica Directa',
+    reason: 'Sin jefe inmediato identificado: registre el supervisor o la encargatura vigente.',
   };
 }
 

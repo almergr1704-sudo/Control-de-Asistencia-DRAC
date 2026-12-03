@@ -213,6 +213,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
         { id: 'attendance_punches', label: 'Marcaciones Biométricas' },
         { id: 'attendance_incidents', label: 'Incidencias & Ajustes' },
         { id: 'attendance_corrections', label: 'Correcciones / Ajustes' },
+      { id: 'attendance_memorandums', label: 'Memorándums de Comisión', allowedRoles: ['SUPER_ADMIN', 'ADMINISTRADOR_SISTEMA', 'JEFE_RRHH', 'RRHH', 'CONTROL_ASISTENCIA'] },
       ],
     },
     {
@@ -302,14 +303,16 @@ export const Sidebar: React.FC<SidebarProps> = ({
   ];
 
   // Filter groups by user role
+  // Menú según la tabla central de permisos (src/utils/router.ts): un grupo se muestra si tiene alguna vista permitida.
   const visibleGroups = menuGroups.filter((g) => {
-    if (!g.allowedRoles) return true;
-    return g.allowedRoles.includes(canonicalRole);
+    if (g.subItems && g.subItems.length > 0) {
+      return g.subItems.some((sub) => isViewAllowedForRole(sub.id, canonicalRole));
+    }
+    return isViewAllowedForRole(g.id, canonicalRole);
   });
 
   const handleGroupHeaderClick = (group: MenuGroup) => {
     const validSubItems = group.subItems?.filter((sub) => {
-      if (sub.allowedRoles && !sub.allowedRoles.includes(canonicalRole)) return false;
       return isViewAllowedForRole(sub.id, canonicalRole);
     });
 
@@ -392,7 +395,6 @@ export const Sidebar: React.FC<SidebarProps> = ({
             const isExpanded = expandedGroups[group.id] ?? false;
 
             const validSubItems = group.subItems?.filter((sub) => {
-              if (sub.allowedRoles && !sub.allowedRoles.includes(canonicalRole)) return false;
               return isViewAllowedForRole(sub.id, canonicalRole);
             });
 

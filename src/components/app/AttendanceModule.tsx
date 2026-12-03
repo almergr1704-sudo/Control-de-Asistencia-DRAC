@@ -90,6 +90,43 @@ function formatSyncTimestamp(iso?: string | null): string {
   return formatLimaLocale(iso);
 }
 
+// Etiquetas de estado diario de asistencia (reglas DRAC)
+const ATTENDANCE_STATUS_LABELS: Record<string, string> = {
+  PUNCTUAL: 'Puntual',
+  TOLERANCE: 'En tolerancia',
+  LATE: 'Tardanza',
+  TARDINESS: 'Tardanza',
+  ABSENT: 'Falta',
+  INCOMPLETE: 'Impuntual (marcación incompleta)',
+  VACATION: 'Vacaciones',
+  LICENSE: 'Licencia',
+  COMMISSION: 'Comisión de servicios',
+  OUTING_PERMISSION: 'Justificado con papeleta',
+  WORK_ON_REST_DAY: 'Trabajo en día no laborable',
+  REST_DAY: 'Descanso',
+};
+
+function attendanceStatusClass(status?: string): string {
+  switch (String(status || '')) {
+    case 'PUNCTUAL':
+    case 'TOLERANCE':
+      return 'bg-emerald-950 text-emerald-400 border border-emerald-800';
+    case 'LATE':
+    case 'TARDINESS':
+      return 'bg-amber-950 text-amber-400 border border-amber-800';
+    case 'VACATION':
+    case 'LICENSE':
+    case 'COMMISSION':
+    case 'OUTING_PERMISSION':
+      return 'bg-sky-950 text-sky-300 border border-sky-800';
+    case 'WORK_ON_REST_DAY':
+    case 'REST_DAY':
+      return 'bg-slate-800 text-slate-300 border border-slate-700';
+    default:
+      return 'bg-rose-950 text-rose-400 border border-rose-800';
+  }
+}
+
 export const AttendanceModule: React.FC<AttendanceModuleProps> = ({
   attendance,
   rawPunches,
@@ -1754,15 +1791,10 @@ export const AttendanceModule: React.FC<AttendanceModuleProps> = ({
                       </td>
                       <td className="py-2.5 px-3 text-center whitespace-nowrap">
                         <span
-                          className={`px-2 py-0.5 rounded text-[10px] font-bold ${
-                            a.status === 'PUNCTUAL'
-                              ? 'bg-emerald-950 text-emerald-400 border border-emerald-800'
-                              : a.status === 'LATE'
-                              ? 'bg-amber-950 text-amber-400 border border-amber-800'
-                              : 'bg-rose-950 text-rose-400 border border-rose-800'
-                          }`}
-                        >
-                          {a.status}
+                          className={`px-2 py-0.5 rounded text-[10px] font-bold ${attendanceStatusClass(a.status)}`}
+                            title={a.observations || ''}
+                          >
+                            {ATTENDANCE_STATUS_LABELS[String(a.status)] || a.status}
                         </span>
                       </td>
                     </tr>
