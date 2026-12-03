@@ -4,7 +4,7 @@
 .DESCRIPTION
     - Restringe listen_addresses exclusivamente a '127.0.0.1'
     - Exige autenticacion scram-sha-256 en pg_hba.conf
-    - Crea el rol institucional drac_app y la base drac_asistencia
+    - Crea el rol institucional drac_app y la base DRAC-ASISTENCIA
     - Ejecuta database\postgres_windows_schema.sql
 #>
 [CmdletBinding()]
@@ -12,7 +12,7 @@ param(
     [Parameter(Mandatory = $true)]
     [SecureString]$DbAppPassword,
     [string]$PostgresSuperUser = "postgres",
-    [string]$DbName = "drac_asistencia",
+    [string]$DbName = "DRAC-ASISTENCIA",
     [string]$DbUser = "drac_app",
     [string]$SchemaPath = "C:\DRAC\app\database\postgres_windows_schema.sql"
 )
@@ -75,7 +75,7 @@ BEGIN
     END IF;
 END
 `$`$;
-SELECT 'CREATE DATABASE $DbName OWNER $DbUser ENCODING ''UTF8'''
+SELECT 'CREATE DATABASE "$DbName" OWNER $DbUser ENCODING ''UTF8'''
 WHERE NOT EXISTS (SELECT FROM pg_database WHERE datname = '$DbName')\gexec
 "@
 

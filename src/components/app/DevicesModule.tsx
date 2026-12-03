@@ -1249,17 +1249,7 @@ export const DevicesModule: React.FC<DevicesModuleProps> = ({
             <span>Conexión BioTime PRO (:{bioTimeSummary.httpPort})</span>
           </button>
 
-          <button
-            onClick={() => handleSelectTab('diag')}
-            className={`px-3.5 py-2 rounded-lg text-xs font-semibold flex items-center gap-2 transition-all shrink-0 ${
-              activeTab === 'diag'
-                ? 'bg-indigo-600 text-white shadow-md shadow-indigo-900/30 font-bold'
-                : 'text-slate-400 hover:text-white hover:bg-slate-800/60'
-            }`}
-          >
-            <Activity className="w-4 h-4 text-emerald-400" />
-            <span>Pruebas & Diagnóstico Socket</span>
-          </button>
+          {/* Pestaña "Pruebas & Diagnóstico Socket" oculta (dic-2026): use "Probar Conexión" en Marcador ZKTeco G3. */}
 
           <button
             onClick={() => handleSelectTab('adms')}

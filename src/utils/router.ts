@@ -58,6 +58,64 @@ export const VIEW_TO_HASH: Record<string, string> = {
   config_system: '#/configuracion',
 };
 
+/** Nombre legible de cada pantalla (matriz de permisos en Administración). */
+export const VIEW_LABELS: Record<string, string> = {
+  dash_overview: 'Panel de inicio',
+  org_deps: 'Organización: dependencias',
+  org_dirs: 'Organización: direcciones y órganos',
+  org_areas: 'Organización: áreas',
+  org_cargos: 'Organización: cargos',
+  org_resps: 'Organización: jefes y aprobadores',
+  org_bulk: 'Organización: carga masiva Excel',
+  personnel_list: 'Personal: directorio',
+  personnel_new: 'Personal: registrar',
+  personnel_assign: 'Personal: asignaciones',
+  personnel_history: 'Personal: historial',
+  personnel_encargaturas: 'Personal: encargaturas temporales',
+  personnel_bulk: 'Personal: carga masiva Excel',
+  shifts_turnos: 'Horarios: turnos',
+  shifts_horarios: 'Horarios: horarios',
+  shifts_assign: 'Horarios: asignación de horarios',
+  attendance_list: 'Asistencia: control de asistencia',
+  attendance_punches: 'Asistencia: marcaciones',
+  attendance_incidents: 'Asistencia: incidencias',
+  attendance_corrections: 'Asistencia: correcciones',
+  attendance_memorandums: 'Asistencia: memorándums de comisión',
+  devices_list: 'Biométricos: marcador ZKTeco G3',
+  devices_biotime: 'Biométricos: conexión BioTime PRO',
+  devices_users: 'Biométricos: usuarios en relojes',
+  devices_sync: 'Biométricos: servidor ADMS (push)',
+  devices_agent: 'Biométricos: agente local LAN',
+  devices_diag: 'Biométricos: pruebas de socket (oculta)',
+  devices_spec: 'Biométricos: especificación técnica ZK',
+  devices_staging: 'Biométricos: marcaciones recibidas (oculta)',
+  vacations_new: 'Vacaciones: solicitar',
+  vacations_requests: 'Vacaciones: mis vacaciones',
+  vacations_my: 'Vacaciones: mis vacaciones (ruta antigua)',
+  vacations_approvals: 'Vacaciones: aprobaciones',
+  vacations_history: 'Vacaciones: historial',
+  papeletas_new: 'Papeletas: nueva',
+  papeletas_my: 'Papeletas: mis papeletas',
+  papeletas_pending: 'Papeletas: pendientes de visto bueno',
+  papeletas_approved: 'Papeletas: aprobadas',
+  papeletas_history: 'Papeletas: historial',
+  security_papeletas: 'Garita: salidas y retornos',
+  security_exit: 'Garita: registrar salida',
+  security_return: 'Garita: registrar retorno',
+  security_outside: 'Garita: personal fuera de la sede',
+  reports_attendance: 'Reportes: asistencia, tardanzas y faltas',
+  reports_tardiness: 'Reportes: tardanzas',
+  reports_absences: 'Reportes: faltas',
+  reports_overtime: 'Reportes: horas extras',
+  reports_vacations: 'Reportes: vacaciones',
+  reports_papeletas: 'Reportes: papeletas y garita',
+  reports_exits: 'Reportes: salidas y retornos de garita',
+  admin_users: 'Administración: usuarios',
+  admin_roles: 'Administración: roles y permisos',
+  admin_audit: 'Administración: auditoría',
+  config_system: 'Administración: configuración institucional',
+};
+
 export const HASH_TO_VIEW: Record<string, string> = Object.entries(VIEW_TO_HASH).reduce(
   (acc, [view, hash]) => {
     acc[hash] = view;
@@ -68,12 +126,12 @@ export const HASH_TO_VIEW: Record<string, string> = Object.entries(VIEW_TO_HASH)
 
 export const VIEW_TO_GROUP: Record<string, string> = {
   dash_overview: 'inicio',
-  org_deps: 'org',
-  org_dirs: 'org',
-  org_areas: 'org',
-  org_cargos: 'org',
-  org_resps: 'org',
-  org_bulk: 'org',
+  org_deps: 'admin',
+  org_dirs: 'admin',
+  org_areas: 'admin',
+  org_cargos: 'admin',
+  org_resps: 'admin',
+  org_bulk: 'admin',
   personnel_list: 'personnel',
   personnel_new: 'personnel',
   personnel_assign: 'personnel',
@@ -120,7 +178,7 @@ export const VIEW_TO_GROUP: Record<string, string> = {
   admin_users: 'admin',
   admin_roles: 'admin',
   admin_audit: 'admin',
-  config_system: 'config',
+  config_system: 'admin',
 };
 
 // ---------------------------------------------------------------------------
@@ -176,7 +234,9 @@ export const PROFILE_VIEW_PERMISSIONS: Record<string, readonly string[]> = {
   // biométricos y reportes. Ve la asistencia de todo el personal. No aprueba. No toca Organización.
   CONTROL_ASISTENCIA: [
     ...PERSONAL_VIEWS,
-    ...byPrefix('personnel_', 'shifts_', 'attendance_', 'devices_', 'reports_'),
+    ...byPrefix('personnel_', 'shifts_', 'attendance_', 'devices_', 'reports_').filter(
+      (v) => !['devices_diag', 'devices_staging'].includes(v) // pantallas técnicas ocultas
+    ),
     'papeletas_history',
   ],
   // Jefes: solo el personal de su oficina (el servidor filtra los datos).

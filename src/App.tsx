@@ -39,11 +39,6 @@ import { ReportsModule } from './components/app/ReportsModule';
 import { AdminModule } from './components/app/AdminModule';
 import { ConfigModule } from './components/app/ConfigModule';
 
-import { ArchitectureDoc } from './components/ArchitectureDoc';
-import { RbacMatrix } from './components/RbacMatrix';
-import { StateMachineViewer } from './components/StateMachineViewer';
-import { ZkTecoSpec } from './components/ZkTecoSpec';
-import { ApiConsole } from './components/ApiConsole';
 
 import { attendanceService } from './services/attendanceService';
 import { restoreAuthSession, logoutUser } from './services/authService';
@@ -1261,11 +1256,6 @@ export const App: React.FC = () => {
             {activeView === 'config_system' && <ConfigModule />}
 
             {/* Technical Documentation Views */}
-            {activeView === 'architecture' && <ArchitectureDoc />}
-            {activeView === 'rbac' && <RbacMatrix />}
-            {activeView === 'state_machine' && <StateMachineViewer />}
-            {activeView === 'zkteco_spec' && <ZkTecoSpec />}
-            {activeView === 'api_docs' && <ApiConsole />}
           </div>
         </main>
       </div>

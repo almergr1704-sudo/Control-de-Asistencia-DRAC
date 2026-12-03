@@ -169,7 +169,7 @@
 
 Definidas sin secretos en `.env.example` y configuradas únicamente en el servidor Windows (`C:\DRAC\app\.env`) y variables de entorno de Vercel (`VITE_API_BASE_URL`):
 - **Servidor & Red:** `NODE_ENV`, `PORT`, `HOST=127.0.0.1`, `PUBLIC_API_URL`, `CORS_ALLOWED_ORIGINS`
-- **PostgreSQL Windows:** `DATABASE_URL` o `PGHOST=127.0.0.1`, `PGPORT=5432`, `PGDATABASE=drac_asistencia`, `PGUSER=drac_app`, `PGPASSWORD`, `PGSSLMODE=disable` (loopback local)
+- **PostgreSQL Windows:** `DATABASE_URL` o `PGHOST=127.0.0.1`, `PGPORT=5432`, `PGDATABASE=DRAC-ASISTENCIA`, `PGUSER=drac_app`, `PGPASSWORD`, `PGSSLMODE=disable` (loopback local)
 - **Autenticación & Seguridad:** `AUTH_JWT_TTL_SECONDS`, `AUTH_REFRESH_TTL_DAYS`, `AUTH_LOCKOUT_MAX_ATTEMPTS`, `AUTH_LOCKOUT_MINUTES` *(y `AUTH_JWT_SECRET` configurado como variable de sistema/servicio en Windows Server, con fallback seguro en memoria en dev)*
 - **OCI Object Storage:** `OCI_REGION`, `OCI_NAMESPACE`, `OCI_BUCKET_FILES`, `OCI_BUCKET_BACKUPS`, `OCI_S3_ENDPOINT`, `OCI_ACCESS_KEY_ID`, `OCI_SECRET_ACCESS_KEY`
 - **Frontend Web (Vercel):** `VITE_API_BASE_URL=https://api.<dominio-drac>`, `VITE_WS_URL=wss://api.<dominio-drac>/ws`
@@ -184,7 +184,7 @@ Definidas sin secretos en `.env.example` y configuradas únicamente en el servid
 2. Copiar el repositorio DRAC y los scripts de `infra/windows-server/` hacia `C:\DRAC\app` en el servidor Windows Server (mediante carpeta compartida RDP o `git clone` en PowerShell).
 3. En Windows Server, abrir **PowerShell como Administrador** en `C:\DRAC\app\infra\windows-server`:
    - Paso 1: `.\01-Prerrequisitos-WindowsServer.ps1` (instala IIS, WebSocket, ARR, URL Rewrite, verifica Node.js 22 LTS, PostgreSQL 16/17 Windows, WinSW y OCI CLI).
-   - Paso 2: `.\02-Configurar-PostgreSQL-Windows.ps1` (crea rol `drac_app`, base `drac_asistencia`, aplica `..\..\database\postgres_windows_schema.sql`, configura `scram-sha-256` y `listen_addresses = '127.0.0.1'`).
+   - Paso 2: `.\02-Configurar-PostgreSQL-Windows.ps1` (crea rol `drac_app`, base `DRAC-ASISTENCIA`, aplica `..\..\database\postgres_windows_schema.sql`, configura `scram-sha-256` y `listen_addresses = '127.0.0.1'`).
    - Paso 3: `.\03-Configurar-Firewall-y-Seguridad.ps1 -AdminIp "<IP_PUBLICA_WIN11>/32"` (reglas Windows Defender Firewall).
    - Paso 4: `.\04-Configurar-IIS-ReverseProxy.ps1 -Domain "<api.tu-dominio.gob.pe>"` (sitio IIS + ARR proxy a `127.0.0.1:3000` + WebSocket + headers de seguridad + preparación TLS `win-acme`).
    - Paso 5: `.\05-Instalar-Servicio-WinSW.ps1` (compila `npm run build` + `npm run build:server` y registra servicio Windows `DRAC-Asistencia-Backend`).

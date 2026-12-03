@@ -26,7 +26,7 @@ let poolInstance: pg.Pool | null = null;
 export function isPostgresConfigured(): boolean {
   return Boolean(
     (process.env.DATABASE_URL && process.env.DATABASE_URL.trim().length > 0) ||
-      (process.env.PGHOST && process.env.PGHOST.trim().length > 0 && (process.env.PGDATABASE || 'drac_asistencia'))
+      (process.env.PGHOST && process.env.PGHOST.trim().length > 0 && (process.env.PGDATABASE || 'DRAC-ASISTENCIA'))
   );
 }
 
@@ -65,7 +65,7 @@ function buildPoolConfig(): pg.PoolConfig {
   return {
     host: process.env.PGHOST || '127.0.0.1',
     port: Number(process.env.PGPORT) || 5432,
-    database: process.env.PGDATABASE || 'drac_asistencia',
+    database: process.env.PGDATABASE || 'DRAC-ASISTENCIA',
     user: process.env.PGUSER || 'drac_app',
     password: process.env.PGPASSWORD || undefined,
     max: Number(process.env.PG_POOL_MAX) || 20,

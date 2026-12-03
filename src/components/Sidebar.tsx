@@ -97,139 +97,24 @@ export const Sidebar: React.FC<SidebarProps> = ({
   };
 
   const canonicalRole = normalizeRole(activeRole);
-  const menuGroups: MenuGroup[] = canonicalRole === 'JEFE_AREA' ? [
+  // Menú único para todos los perfiles (dic-2026). Cada perfil ve solo lo que permite
+  // la tabla central de permisos (src/utils/router.ts). Ordenado de lo más usado a lo menos usado.
+  const menuGroups: MenuGroup[] = [
     {
       id: 'inicio',
       label: 'Inicio',
       icon: Home,
-      subItems: [{ id: 'dash_overview', label: 'Dashboard Operativo' }],
+      subItems: [{ id: 'dash_overview', label: 'Panel de inicio' }],
     },
     {
-      id: 'attendance',
-      label: 'Mi Asistencia',
-      icon: ClipboardList,
-      subItems: [
-        { id: 'attendance_list', label: 'Control de Asistencia' },
-        { id: 'attendance_punches', label: 'Marcaciones Biométricas' },
-      ],
-    },
-    {
-      id: 'my_papeletas',
-      label: 'Mis Papeletas',
+      id: 'papeletas',
+      label: 'Papeletas',
       icon: FileText,
       subItems: [
-        { id: 'papeletas_new', label: 'Nueva Papeleta' },
-        { id: 'papeletas_my', label: 'Mis Papeletas' },
-      ],
-    },
-    {
-      id: 'my_vacations',
-      label: 'Mis Vacaciones',
-      icon: Palmtree,
-      subItems: [
-        { id: 'vacations_new', label: 'Solicitar Vacaciones' },
-        { id: 'vacations_requests', label: 'Mis Vacaciones' },
-        { id: 'vacations_history', label: 'Historial' },
-      ],
-    },
-    {
-      id: 'team_papeletas',
-      label: 'Papeletas de mi Personal',
-      icon: ShieldCheck,
-      subItems: [
-        { id: 'papeletas_pending', label: 'Pendientes de Visto Bueno' },
-        { id: 'papeletas_approved', label: 'Historial' },
-      ],
-    },
-    {
-      id: 'team_vacations',
-      label: 'Vacaciones de mi Personal',
-      icon: UserCheck,
-      subItems: [
-        { id: 'vacations_approvals', label: 'Aprobaciones de Personal' },
-      ],
-    },
-    {
-      id: 'reports',
-      label: 'Reportes de mi Área',
-      icon: BarChart3,
-      subItems: [
-        { id: 'reports_attendance', label: 'Reporte de Asistencia' },
-        { id: 'reports_papeletas', label: 'Reporte de Papeletas' },
-      ],
-    },
-  ] : [
-    {
-      id: 'inicio',
-      label: 'Inicio',
-      icon: Home,
-      subItems: [{ id: 'dash_overview', label: 'Dashboard Operativo' }],
-    },
-    {
-      id: 'org',
-      label: 'Organización',
-      icon: Building2,
-      allowedRoles: ['SUPER_ADMIN', 'ADMINISTRADOR_SISTEMA', 'JEFE_RRHH', 'RRHH'],
-      subItems: [
-        { id: 'org_deps', label: 'Dependencias' },
-        { id: 'org_dirs', label: 'Direcciones / Órganos' },
-        { id: 'org_areas', label: 'Áreas / Oficinas' },
-        { id: 'org_cargos', label: 'Cargos' },
-        { id: 'org_resps', label: 'Jefes / Aprobadores' },
-        { id: 'org_bulk', label: 'Carga Masiva Excel' },
-      ],
-    },
-    {
-      id: 'personnel',
-      label: 'Personal',
-      icon: Users,
-      allowedRoles: ['SUPER_ADMIN', 'ADMINISTRADOR_SISTEMA', 'JEFE_RRHH', 'RRHH', 'CONTROL_ASISTENCIA'],
-      subItems: [
-        { id: 'personnel_list', label: 'Directorio' },
-        { id: 'personnel_new', label: 'Registrar Personal' },
-        { id: 'personnel_assign', label: 'Asignaciones' },
-        { id: 'personnel_history', label: 'Historial' },
-        { id: 'personnel_encargaturas', label: 'Encargaturas Temporales' },
-        { id: 'personnel_bulk', label: 'Carga Masiva Excel' },
-      ],
-    },
-    {
-      id: 'shifts',
-      label: 'Horarios',
-      icon: Clock,
-      allowedRoles: ['SUPER_ADMIN', 'ADMINISTRADOR_SISTEMA', 'JEFE_RRHH', 'RRHH', 'CONTROL_ASISTENCIA'],
-      subItems: [
-        { id: 'shifts_turnos', label: 'Turnos Laborales' },
-        { id: 'shifts_horarios', label: 'Horarios Laborales' },
-        { id: 'shifts_assign', label: 'Asignación de Horarios' },
-      ],
-    },
-    {
-      id: 'attendance',
-      label: 'Asistencia',
-      icon: ClipboardList,
-      subItems: [
-        { id: 'attendance_list', label: 'Control de Asistencia' },
-        { id: 'attendance_punches', label: 'Marcaciones Biométricas' },
-        { id: 'attendance_incidents', label: 'Incidencias & Ajustes' },
-        { id: 'attendance_corrections', label: 'Correcciones / Ajustes' },
-      { id: 'attendance_memorandums', label: 'Memorándums de Comisión', allowedRoles: ['SUPER_ADMIN', 'ADMINISTRADOR_SISTEMA', 'JEFE_RRHH', 'RRHH', 'CONTROL_ASISTENCIA'] },
-      ],
-    },
-    {
-      id: 'devices',
-      label: 'Biométricos',
-      icon: Cpu,
-      allowedRoles: ['SUPER_ADMIN', 'ADMINISTRADOR_SISTEMA', 'RRHH', 'CONTROL_ASISTENCIA'],
-      subItems: [
-        { id: 'devices_list', label: 'Marcador ZKTeco G3' },
-        { id: 'devices_biotime', label: 'Conexión BioTime PRO' },
-        { id: 'devices_users', label: 'Usuarios Registrados en Relojes' },
-        { id: 'devices_sync', label: 'Servidor ADMS Push (HTTP)' },
-        { id: 'devices_agent', label: 'Agente Local LAN (ZK Agent)' },
-        { id: 'devices_diag', label: 'Pruebas & Diagnóstico Socket' },
-        { id: 'devices_spec', label: 'Especificación Técnica ZK' },
-        { id: 'devices_staging', label: 'Marcaciones Recibidas' },
+        { id: 'papeletas_new', label: 'Nueva papeleta' },
+        { id: 'papeletas_my', label: 'Mis papeletas' },
+        { id: 'papeletas_pending', label: 'Pendientes de visto bueno' },
+        { id: 'papeletas_history', label: 'Historial de papeletas' },
       ],
     },
     {
@@ -237,68 +122,96 @@ export const Sidebar: React.FC<SidebarProps> = ({
       label: 'Vacaciones',
       icon: Palmtree,
       subItems: [
-        { id: 'vacations_new', label: 'Solicitar Vacaciones' },
-        { id: 'vacations_requests', label: 'Mis Vacaciones' },
-        { id: 'vacations_approvals', label: 'Aprobaciones', allowedRoles: ['SUPER_ADMIN', 'ADMINISTRADOR_SISTEMA', 'JEFE_RRHH', 'RRHH', 'CONTROL_ASISTENCIA', 'DIRECTOR_DEPENDENCIA'] },
+        { id: 'vacations_new', label: 'Solicitar vacaciones' },
+        { id: 'vacations_requests', label: 'Mis vacaciones' },
+        { id: 'vacations_approvals', label: 'Aprobaciones' },
         { id: 'vacations_history', label: 'Historial' },
       ],
     },
     {
-      id: 'papeletas',
-      label: 'Papeletas',
-      icon: FileText,
+      id: 'attendance',
+      label: 'Asistencia',
+      icon: ClipboardList,
       subItems: [
-        { id: 'papeletas_new', label: 'Nueva Papeleta' },
-        { id: 'papeletas_my', label: 'Mis Papeletas' },
-        { id: 'papeletas_pending', label: 'Pendientes de VoBo', allowedRoles: ['SUPER_ADMIN', 'ADMINISTRADOR_SISTEMA', 'JEFE_RRHH', 'RRHH', 'DIRECTOR_DEPENDENCIA'] },
-        { id: 'papeletas_approved', label: 'Aprobadas', allowedRoles: ['SUPER_ADMIN', 'ADMINISTRADOR_SISTEMA', 'JEFE_RRHH', 'RRHH', 'DIRECTOR_DEPENDENCIA'] },
-        { id: 'papeletas_history', label: 'Historial General', allowedRoles: ['SUPER_ADMIN', 'ADMINISTRADOR_SISTEMA', 'JEFE_RRHH', 'RRHH', 'CONTROL_ASISTENCIA'] },
+        // Marcaciones, incidencias y correcciones son pestañas de esta misma pantalla.
+        { id: 'attendance_list', label: 'Control de asistencia' },
+        { id: 'attendance_memorandums', label: 'Memorándums de comisión' },
       ],
     },
     {
       id: 'security',
-      label: 'Vigilancia',
+      label: 'Garita',
       icon: ShieldCheck,
-      allowedRoles: ['SUPER_ADMIN', 'ADMINISTRADOR_SISTEMA', 'RRHH', 'VIGILANCIA', 'JEFE_RRHH'],
       subItems: [
-        { id: 'security_papeletas', label: 'Papeletas Autorizadas' },
-        { id: 'security_exit', label: 'Registrar Salida Garita' },
-        { id: 'security_return', label: 'Registrar Retorno Garita' },
-        { id: 'security_outside', label: 'Personal Fuera DRAC' },
+        // Salidas pendientes y retornos son pestañas de esta misma pantalla.
+        { id: 'security_papeletas', label: 'Salidas y retornos' },
+        { id: 'security_outside', label: 'Personal fuera de la sede' },
+      ],
+    },
+    {
+      id: 'personnel',
+      label: 'Personal',
+      icon: Users,
+      subItems: [
+        { id: 'personnel_list', label: 'Directorio' },
+        { id: 'personnel_new', label: 'Registrar personal' },
+        { id: 'personnel_assign', label: 'Asignaciones' },
+        { id: 'personnel_encargaturas', label: 'Encargaturas temporales' },
+        { id: 'personnel_history', label: 'Historial' },
+        { id: 'personnel_bulk', label: 'Carga masiva Excel' },
+      ],
+    },
+    {
+      id: 'shifts',
+      label: 'Horarios',
+      icon: Clock,
+      subItems: [
+        { id: 'shifts_turnos', label: 'Turnos' },
+        { id: 'shifts_horarios', label: 'Horarios' },
+        { id: 'shifts_assign', label: 'Asignación de horarios' },
       ],
     },
     {
       id: 'reports',
       label: 'Reportes',
       icon: BarChart3,
-      allowedRoles: ['SUPER_ADMIN', 'ADMINISTRADOR_SISTEMA', 'JEFE_RRHH', 'RRHH', 'DIRECTOR_DEPENDENCIA', 'CONTROL_ASISTENCIA'],
       subItems: [
-        { id: 'reports_attendance', label: 'Reporte de Asistencia' },
-        { id: 'reports_tardiness', label: 'Reporte de Tardanzas' },
-        { id: 'reports_absences', label: 'Reporte de Faltas' },
-        { id: 'reports_overtime', label: 'Reporte de Horas Extras' },
-        { id: 'reports_vacations', label: 'Reporte de Vacaciones' },
-        { id: 'reports_papeletas', label: 'Reporte de Papeletas' },
-        { id: 'reports_exits', label: 'Salidas y Retornos Garita' },
+        // Tardanzas y faltas, y salidas/retornos de garita, son pestañas dentro de cada reporte.
+        { id: 'reports_attendance', label: 'Asistencia, tardanzas y faltas' },
+        { id: 'reports_overtime', label: 'Horas extras' },
+        { id: 'reports_vacations', label: 'Vacaciones' },
+        { id: 'reports_papeletas', label: 'Papeletas y garita' },
+      ],
+    },
+    {
+      id: 'devices',
+      label: 'Biométricos',
+      icon: Cpu,
+      subItems: [
+        { id: 'devices_list', label: 'Marcador ZKTeco G3' },
+        { id: 'devices_users', label: 'Usuarios registrados en relojes' },
+        { id: 'devices_biotime', label: 'Conexión BioTime PRO' },
+        { id: 'devices_sync', label: 'Servidor ADMS (push)' },
+        { id: 'devices_agent', label: 'Agente local LAN' },
+        { id: 'devices_spec', label: 'Especificación técnica ZK' },
       ],
     },
     {
       id: 'admin',
       label: 'Administración',
       icon: Lock,
-      allowedRoles: ['SUPER_ADMIN', 'ADMINISTRADOR_SISTEMA', 'RRHH'],
       subItems: [
-        { id: 'admin_users', label: 'Gestión de Usuarios' },
-        { id: 'admin_roles', label: 'Roles y Permisos' },
-        { id: 'admin_audit', label: 'Auditoría del Sistema' },
+        { id: 'admin_users', label: 'Usuarios' },
+        { id: 'admin_roles', label: 'Roles y permisos' },
+        { id: 'admin_audit', label: 'Auditoría' },
+        { id: 'config_system', label: 'Configuración institucional' },
+        { id: 'org_deps', label: 'Organización: dependencias' },
+        { id: 'org_dirs', label: 'Organización: direcciones y órganos' },
+        { id: 'org_areas', label: 'Organización: áreas' },
+        { id: 'org_cargos', label: 'Organización: cargos' },
+        { id: 'org_resps', label: 'Organización: jefes y aprobadores' },
+        { id: 'org_bulk', label: 'Organización: carga masiva Excel' },
       ],
-    },
-    {
-      id: 'config',
-      label: 'Configuración',
-      icon: Settings,
-      allowedRoles: ['SUPER_ADMIN', 'ADMINISTRADOR_SISTEMA', 'RRHH'],
-      subItems: [{ id: 'config_system', label: 'Configuración Institucional' }],
     },
   ];
 

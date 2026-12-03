@@ -7,6 +7,10 @@ import { AdvancedSearchFilter, FilterField, FilterSelect, FilterDateRange } from
 import { EmptyState } from '../common/EmptyState';
 import { hashPassword } from '../../utils/userAuthUtils';
 import { CANONICAL_ROLE_META, CANONICAL_ROLES, getRoleLabel, normalizeRole } from '../../utils/roleUtils';
+import { VIEW_TO_HASH, VIEW_LABELS, isViewAllowedForRole } from '../../utils/router';
+
+/** Perfiles vigentes (el perfil RRHH fue eliminado). */
+const PERMISSION_MATRIX_ROLES: RoleType[] = ['SUPER_ADMIN', 'ADMINISTRADOR_SISTEMA', 'JEFE_RRHH', 'CONTROL_ASISTENCIA', 'DIRECTOR_DEPENDENCIA', 'JEFE_AREA', 'VIGILANCIA', 'TRABAJADOR'];
 
 interface AdminModuleProps {
   auditLogs: AuditLog[];
@@ -517,245 +521,54 @@ export const AdminModule: React.FC<AdminModuleProps> = ({
                 }`}
               >
                 <Shield className="w-3.5 h-3.5" />
-                <span>Catálogo de 9 Roles</span>
+                <span>Catálogo de perfiles</span>
               </button>
             </div>
           </div>
 
-          {/* VIEW 1: RBAC PERMISSIONS MATRIX */}
+          {/* VIEW 1: MATRIZ REAL DE PERMISOS (solo lectura). Se genera desde la tabla central src/utils/router.ts,
+              la misma que aplican el menú, la navegación por enlace y el servidor. */}
           {rolesViewTab === 'MATRIX' && (
             <div className="bg-[#090A0D] border border-slate-800 rounded-xl p-5 space-y-4">
-              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 border-b border-slate-800 pb-3">
-                <div>
-                  <h3 className="font-bold text-sm text-white flex items-center gap-2">
-                    <Shield className="w-4 h-4 text-emerald-400" />
-                    <span>Matriz de Permisos por Módulo y Rol (RBAC)</span>
-                  </h3>
-                  <p className="text-xs text-slate-400 mt-0.5">
-                    Permisos de lectura, creación, modificación, aprobación por jerarquía y baja lógica.
-                  </p>
-                </div>
-
-                <div className="flex items-center gap-2">
-                  <span className="text-xs text-slate-400 font-medium">Filtrar por Rol:</span>
-                  <select
-                    value={selectedRoleForMatrix}
-                    onChange={(e) => setSelectedRoleForMatrix(e.target.value as any)}
-                    className="px-3 py-1.5 bg-[#0F1115] text-slate-200 border border-slate-800 rounded text-xs focus:outline-none focus:border-indigo-600 font-semibold"
-                  >
-                    <option value="ALL">Todos los 9 Roles (Comparativa)</option>
-                    {CANONICAL_ROLES.map((r, idx) => (
-                      <option key={r} value={r}>
-                        {idx + 1}. {getRoleLabel(r)} ({r})
-                      </option>
-                    ))}
-                  </select>
-                </div>
+              <div>
+                <h3 className="font-bold text-sm text-white flex items-center gap-2">
+                  <Shield className="w-4 h-4 text-emerald-400" />
+                  <span>Matriz de permisos por pantalla y perfil</span>
+                </h3>
+                <p className="text-xs text-slate-400 mt-0.5">
+                  Solo lectura. Es la misma tabla que aplica el sistema en el menú, en los enlaces y en el servidor.
+                </p>
               </div>
-
-              {/* Matrix Table */}
               <div className="overflow-x-auto border border-slate-800/80 rounded-lg">
                 <table className="w-full min-w-[860px] text-left text-xs border-collapse">
                   <thead>
                     <tr className="border-b border-slate-800 bg-[#060709] text-slate-400 font-semibold">
-                      <th className="p-3">Módulo / Función Institucional</th>
-                      <th className="p-3">Ámbito de Aplicación</th>
-                      <th className="p-3 text-center">VER (Lectura)</th>
-                      <th className="p-3 text-center">CREAR</th>
-                      <th className="p-3 text-center">EDITAR</th>
-                      <th className="p-3 text-center">APROBAR (VoBo)</th>
-                      <th className="p-3 text-center">ELIMINAR</th>
+                      <th className="p-3">Pantalla</th>
+                      {PERMISSION_MATRIX_ROLES.map((r) => (
+                        <th key={r} className="p-3 text-center">{getRoleLabel(r)}</th>
+                      ))}
                     </tr>
                   </thead>
-                  <tbody className="divide-y divide-slate-800/60 text-slate-300">
-                    {[
-                      {
-                        module: '1. Dashboard Operativo',
-                        scope: 'Personal / Institucional según Rol',
-                        read: ['ALL'],
-                        create: [],
-                        edit: [],
-                        approve: [],
-                        delete: [],
-                      },
-                      {
-                        module: '2. Organización (Dependencias, Direcciones, Áreas, Cargos)',
-                        scope: 'Toda la Entidad DRAC',
-                        read: ['SUPER_ADMIN', 'ADMINISTRADOR_SISTEMA', 'JEFE_RRHH', 'RRHH'],
-                        create: ['SUPER_ADMIN', 'ADMINISTRADOR_SISTEMA', 'JEFE_RRHH', 'RRHH'],
-                        edit: ['SUPER_ADMIN', 'ADMINISTRADOR_SISTEMA', 'JEFE_RRHH', 'RRHH'],
-                        approve: ['SUPER_ADMIN', 'ADMINISTRADOR_SISTEMA'],
-                        delete: ['SUPER_ADMIN'],
-                      },
-                      {
-                        module: '3. Personal & Legajos (Directorio, Ficha, Asignaciones)',
-                        scope: 'Institucional / Por Área para Jefes',
-                        read: ['SUPER_ADMIN', 'ADMINISTRADOR_SISTEMA', 'JEFE_RRHH', 'RRHH', 'CONTROL_ASISTENCIA'],
-                        create: ['SUPER_ADMIN', 'ADMINISTRADOR_SISTEMA', 'JEFE_RRHH', 'RRHH'],
-                        edit: ['SUPER_ADMIN', 'ADMINISTRADOR_SISTEMA', 'JEFE_RRHH', 'RRHH'],
-                        approve: ['SUPER_ADMIN', 'JEFE_RRHH'],
-                        delete: ['SUPER_ADMIN'],
-                      },
-                      {
-                        module: '4. Encargaturas Temporales (Delegación de Facultades)',
-                        scope: 'Jefaturas y Direcciones Subrogadas',
-                        read: ['SUPER_ADMIN', 'ADMINISTRADOR_SISTEMA', 'JEFE_RRHH', 'RRHH', 'DIRECTOR_DEPENDENCIA'],
-                        create: ['SUPER_ADMIN', 'ADMINISTRADOR_SISTEMA', 'JEFE_RRHH', 'RRHH'],
-                        edit: ['SUPER_ADMIN', 'ADMINISTRADOR_SISTEMA', 'JEFE_RRHH', 'RRHH'],
-                        approve: ['SUPER_ADMIN', 'JEFE_RRHH', 'DIRECTOR_DEPENDENCIA'],
-                        delete: ['SUPER_ADMIN'],
-                      },
-                      {
-                        module: '5. Horarios & Turnos Laborales',
-                        scope: 'Toda la Entidad DRAC',
-                        read: ['SUPER_ADMIN', 'ADMINISTRADOR_SISTEMA', 'JEFE_RRHH', 'RRHH', 'CONTROL_ASISTENCIA'],
-                        create: ['SUPER_ADMIN', 'ADMINISTRADOR_SISTEMA', 'JEFE_RRHH', 'RRHH', 'CONTROL_ASISTENCIA'],
-                        edit: ['SUPER_ADMIN', 'ADMINISTRADOR_SISTEMA', 'JEFE_RRHH', 'RRHH', 'CONTROL_ASISTENCIA'],
-                        approve: ['SUPER_ADMIN', 'JEFE_RRHH'],
-                        delete: ['SUPER_ADMIN'],
-                      },
-                      {
-                        module: '6. Asistencia & Marcaciones Biométricas',
-                        scope: 'Propia (Trabajador) / Equipo (Jefe) / Global (RRHH)',
-                        read: ['ALL'],
-                        create: ['SUPER_ADMIN', 'ADMINISTRADOR_SISTEMA', 'JEFE_RRHH', 'RRHH', 'CONTROL_ASISTENCIA'],
-                        edit: ['SUPER_ADMIN', 'ADMINISTRADOR_SISTEMA', 'JEFE_RRHH', 'RRHH', 'CONTROL_ASISTENCIA'],
-                        approve: ['SUPER_ADMIN', 'JEFE_RRHH', 'CONTROL_ASISTENCIA'],
-                        delete: ['SUPER_ADMIN'],
-                      },
-                      {
-                        module: '7. Biométricos ZKTeco & Colectores Locales',
-                        scope: 'Sede Central & Agencias Agrarias',
-                        read: ['SUPER_ADMIN', 'ADMINISTRADOR_SISTEMA', 'JEFE_RRHH', 'RRHH', 'CONTROL_ASISTENCIA'],
-                        create: ['SUPER_ADMIN', 'ADMINISTRADOR_SISTEMA', 'CONTROL_ASISTENCIA'],
-                        edit: ['SUPER_ADMIN', 'ADMINISTRADOR_SISTEMA', 'CONTROL_ASISTENCIA'],
-                        approve: ['SUPER_ADMIN', 'ADMINISTRADOR_SISTEMA'],
-                        delete: ['SUPER_ADMIN'],
-                      },
-                      {
-                        module: '8. Papeletas de Salida & Comisiones',
-                        scope: 'Autoservicio (Trabajador) / VoBo 1° (Jefe) / VoBo 2° (RRHH)',
-                        read: ['ALL'],
-                        create: ['ALL'],
-                        edit: ['SUPER_ADMIN', 'ADMINISTRADOR_SISTEMA', 'JEFE_RRHH', 'RRHH'],
-                        approve: ['JEFE_AREA', 'DIRECTOR_DEPENDENCIA', 'JEFE_RRHH', 'RRHH', 'SUPER_ADMIN'],
-                        delete: ['SUPER_ADMIN'],
-                      },
-                      {
-                        module: '9. Descanso Vacacional & Saldos',
-                        scope: 'Autoservicio (Trabajador) / VoBo (Jefe) / Autorización (RRHH)',
-                        read: ['ALL'],
-                        create: ['ALL'],
-                        edit: ['SUPER_ADMIN', 'ADMINISTRADOR_SISTEMA', 'JEFE_RRHH', 'RRHH'],
-                        approve: ['JEFE_AREA', 'DIRECTOR_DEPENDENCIA', 'JEFE_RRHH', 'RRHH', 'SUPER_ADMIN'],
-                        delete: ['SUPER_ADMIN'],
-                      },
-                      {
-                        module: '10. Vigilancia & Garita Principal',
-                        scope: 'Control de Puerta Garita DRAC',
-                        read: ['SUPER_ADMIN', 'ADMINISTRADOR_SISTEMA', 'VIGILANCIA', 'JEFE_RRHH', 'RRHH'],
-                        create: ['SUPER_ADMIN', 'VIGILANCIA'],
-                        edit: ['SUPER_ADMIN', 'VIGILANCIA'],
-                        approve: ['SUPER_ADMIN'],
-                        delete: ['SUPER_ADMIN'],
-                      },
-                      {
-                        module: '11. Reportes Institucionales & Auditoría',
-                        scope: 'Área Propia (Jefe) / Institucional (RRHH & Director)',
-                        read: ['SUPER_ADMIN', 'ADMINISTRADOR_SISTEMA', 'JEFE_RRHH', 'RRHH', 'DIRECTOR_DEPENDENCIA', 'CONTROL_ASISTENCIA', 'JEFE_AREA'],
-                        create: ['SUPER_ADMIN', 'ADMINISTRADOR_SISTEMA', 'JEFE_RRHH', 'RRHH'],
-                        edit: ['SUPER_ADMIN'],
-                        approve: ['SUPER_ADMIN', 'DIRECTOR_DEPENDENCIA'],
-                        delete: ['SUPER_ADMIN'],
-                      },
-                      {
-                        module: '12. Administración de Usuarios, Roles & Seguridad',
-                        scope: 'Gobernanza Total del Sistema',
-                        read: ['SUPER_ADMIN', 'ADMINISTRADOR_SISTEMA'],
-                        create: ['SUPER_ADMIN', 'ADMINISTRADOR_SISTEMA'],
-                        edit: ['SUPER_ADMIN', 'ADMINISTRADOR_SISTEMA'],
-                        approve: ['SUPER_ADMIN'],
-                        delete: ['SUPER_ADMIN'],
-                      },
-                    ].map((row, idx) => {
-                      const checkAllowed = (list: string[]) => {
-                        if (list.includes('ALL')) return true;
-                        if (selectedRoleForMatrix === 'ALL') return list.length > 0;
-                        return list.includes(selectedRoleForMatrix);
-                      };
-
-                      return (
-                        <tr key={idx} className="hover:bg-slate-900/30 transition-colors">
-                          <td className="p-3 font-semibold text-white">
-                            {row.module}
-                          </td>
-                          <td className="p-3 text-slate-400 font-mono text-[11px]">
-                            {row.scope}
-                          </td>
-                          <td className="p-3 text-center">
-                            {checkAllowed(row.read) ? (
-                              <span className="inline-flex items-center px-2 py-0.5 rounded text-[10px] font-bold bg-emerald-950/80 text-emerald-300 border border-emerald-800/50">
-                                <Check className="w-3 h-3 mr-0.5" /> VER
-                              </span>
+                  <tbody>
+                    {Object.keys(VIEW_TO_HASH).map((viewId) => (
+                      <tr key={viewId} className="border-b border-slate-800/60 hover:bg-slate-900/30 transition-colors">
+                        <td className="p-3 text-white font-semibold">{VIEW_LABELS[viewId] || viewId}</td>
+                        {PERMISSION_MATRIX_ROLES.map((r) => (
+                          <td key={r} className="p-3 text-center">
+                            {isViewAllowedForRole(viewId, r) ? (
+                              <Check className="w-3.5 h-3.5 text-emerald-400 inline" />
                             ) : (
-                              <span className="text-slate-600 font-mono text-[11px]">—</span>
+                              <span className="text-slate-600 font-mono">—</span>
                             )}
                           </td>
-                          <td className="p-3 text-center">
-                            {checkAllowed(row.create) ? (
-                              <span className="inline-flex items-center px-2 py-0.5 rounded text-[10px] font-bold bg-indigo-950/80 text-indigo-300 border border-indigo-800/50">
-                                <Check className="w-3 h-3 mr-0.5" /> CREAR
-                              </span>
-                            ) : (
-                              <span className="text-slate-600 font-mono text-[11px]">—</span>
-                            )}
-                          </td>
-                          <td className="p-3 text-center">
-                            {checkAllowed(row.edit) ? (
-                              <span className="inline-flex items-center px-2 py-0.5 rounded text-[10px] font-bold bg-amber-950/80 text-amber-300 border border-amber-800/50">
-                                <Check className="w-3 h-3 mr-0.5" /> EDITAR
-                              </span>
-                            ) : (
-                              <span className="text-slate-600 font-mono text-[11px]">—</span>
-                            )}
-                          </td>
-                          <td className="p-3 text-center">
-                            {checkAllowed(row.approve) ? (
-                              <span className="inline-flex items-center px-2 py-0.5 rounded text-[10px] font-bold bg-purple-950/80 text-purple-300 border border-purple-800/50">
-                                <Check className="w-3 h-3 mr-0.5" /> VoBo
-                              </span>
-                            ) : (
-                              <span className="text-slate-600 font-mono text-[11px]">—</span>
-                            )}
-                          </td>
-                          <td className="p-3 text-center">
-                            {checkAllowed(row.delete) ? (
-                              <span className="inline-flex items-center px-2 py-0.5 rounded text-[10px] font-bold bg-rose-950/80 text-rose-300 border border-rose-800/50">
-                                <Check className="w-3 h-3 mr-0.5" /> BAJA
-                              </span>
-                            ) : (
-                              <span className="text-slate-600 font-mono text-[11px]">—</span>
-                            )}
-                          </td>
-                        </tr>
-                      );
-                    })}
+                        ))}
+                      </tr>
+                    ))}
                   </tbody>
                 </table>
               </div>
-
-              <div className="p-3.5 bg-slate-900/60 border border-slate-800 rounded-xl text-xs text-slate-300 space-y-1">
-                <div className="font-bold text-white flex items-center gap-1.5">
-                  <Info className="w-4 h-4 text-amber-400" />
-                  <span>Principio Institucional de Acumulación y Encargaturas Temporales:</span>
-                </div>
-                <p className="text-[11px] text-slate-400 leading-relaxed">
-                  Todo servidor público registrado en la entidad conserva el rol base <strong className="text-slate-200 font-semibold">TRABAJADOR</strong> para sus gestiones personales. Cuando un trabajador asume una <strong className="text-indigo-300 font-semibold">Encargatura Temporal</strong> mediante documento oficial, el sistema le habilita automáticamente las facultades de aprobación del cargo encargado durante su período de vigencia sin alterar de forma permanente su rol asignado en base de datos.
-                </p>
-              </div>
             </div>
           )}
-
           {/* VIEW 2: USER ROLES ASSIGNMENT */}
           {rolesViewTab === 'ASSIGNMENTS' && (
             <div className="bg-[#090A0D] border border-slate-800 rounded-xl p-5 space-y-4">

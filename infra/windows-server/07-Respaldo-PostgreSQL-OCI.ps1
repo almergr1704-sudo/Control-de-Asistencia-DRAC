@@ -4,7 +4,7 @@
 #>
 [CmdletBinding()]
 param(
-    [string]$DbName = "drac_asistencia",
+    [string]$DbName = "DRAC-ASISTENCIA",
     [string]$DbUser = "drac_app",
     [string]$DbHost = "127.0.0.1",
     [int]$DbPort = 5432,

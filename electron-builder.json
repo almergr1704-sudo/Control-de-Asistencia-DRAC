@@ -20,7 +20,7 @@
     "package.json"
   ],
   "extraMetadata": {
-    "main": "electron/main.cjs"
+    "main": "electron/bootstrap.js"
   },
   "win": {
     "target": [
