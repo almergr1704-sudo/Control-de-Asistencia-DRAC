@@ -17,7 +17,7 @@ import {
 } from '../../types';
 import { apiFetch } from '../../lib/apiClient';
 import { normalizeRole } from '../../utils/roleUtils';
-import { normalizePersonName } from '../../utils/nameUtils';
+import { normalizePersonName, buildClockDisplayName } from '../../utils/nameUtils';
 import {
   classifyDeviceUserBinding,
   reconcileDeviceUsers,
@@ -1138,6 +1138,14 @@ export const DeviceUsersSection: React.FC<DeviceUsersSectionProps> = ({
   };
 
   // Optional independent admin-only clock name edit
+  // Nombre sugerido para el reloj: primer nombre + primer apellido del trabajador vinculado.
+  const clockNameForDeviceUser = (du: any): string => {
+    const emp = (employees || []).find(
+      (e: any) => (du?.employee_id && e.id === du.employee_id) || (du?.employee_dni && e.dni === du.employee_dni)
+    );
+    return (emp && buildClockDisplayName(emp)) || du?.clock_name || '';
+  };
+
   const handleSaveClockName = async () => {
     if (!clockNameUser) return;
     const trimmed = clockNameInput.trim().slice(0, 24);
@@ -1906,7 +1914,7 @@ export const DeviceUsersSection: React.FC<DeviceUsersSectionProps> = ({
                                 type="button"
                                 onClick={() => {
                                   setClockNameUser(u);
-                                  setClockNameInput(u.clock_name || '');
+                                  setClockNameInput(clockNameForDeviceUser(u));
                                   setClockNameError(null);
                                 }}
                                 title="Editar nombre directamente en el reloj físico (Solo Admin)"
@@ -2088,7 +2096,7 @@ export const DeviceUsersSection: React.FC<DeviceUsersSectionProps> = ({
                                 type="button"
                                 onClick={() => {
                                   setClockNameUser(u);
-                                  setClockNameInput(u.clock_name || '');
+                                  setClockNameInput(clockNameForDeviceUser(u));
                                   setClockNameError(null);
                                 }}
                                 title="Editar nombre directamente en el reloj físico (Solo Admin)"

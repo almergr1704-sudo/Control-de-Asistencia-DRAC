@@ -11,7 +11,7 @@ import crypto from 'crypto';
 import { fileURLToPath } from 'url';
 import ZKLib from 'node-zklib';
 import pg from 'pg';
-import { consolidateAttendanceDays, findDayJustification } from './server/attendanceCalculator';
+import { consolidateAttendanceDays, findDayJustification, ensureTrabajadorInPostgres } from './server/attendanceCalculator';
 import { canApproveAsBoss } from './src/utils/encargaturaUtils';
 import { calculateVacationDays, validateVacationIntegrity } from './src/utils/vacationEngine';
 
@@ -136,8 +136,7 @@ app.use(express.text({ type: ['text/*', 'application/octet-stream'], limit: '10m
 import {
   normalizeText,
   normalizeInstitutionalName,
-  normalizePersonName,
-} from './src/utils/nameUtils';
+  normalizePersonName, buildClockDisplayName } from './src/utils/nameUtils';
 import {
   reconcileDeviceUsers,
   classifyDeviceUserBinding,
@@ -181,6 +180,7 @@ import {
   registerAuthRoutes,
   seedInitialAdminFromEnvIfNeeded,
   sha256Hex,
+  hashPasswordScrypt,
   type AuthTokenClaims,
 } from './server/authRoutes';
 import {
@@ -2257,6 +2257,102 @@ function guardEmployeeAccountChange(req: express.Request, existing: any, body: a
   return null;
 }
 
+// ---------------------------------------------------------------------------
+// CUENTA DE ACCESO AUTOMÁTICA PARA CADA TRABAJADOR (dic-2026)
+// Todo trabajador registrado (individual o carga masiva) recibe su cuenta con perfil TRABAJADOR.
+// Contraseña inicial: "Drac" + DNI + "!" (p. ej. Drac12345678!), con cambio obligatorio en el primer ingreso.
+// Nunca se reemplaza una contraseña que el trabajador ya tenga.
+// ---------------------------------------------------------------------------
+function asciiLower(s: string): string {
+  return String(s || '')
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .toLowerCase()
+    .replace(/[^a-z0-9]/g, '');
+}
+
+/** Usuario por defecto: inicial del primer nombre + primer apellido (p. ej. egarrido); si se repite, se agrega un número. */
+function defaultWorkerUsername(emp: any, employees: any[]): string {
+  const firstName = String(emp.first_name || emp.nombres || '').trim().split(/\s+/)[0] || '';
+  const firstSurname = String(emp.last_name || emp.apellido_paterno || emp.apellidos || '').trim().split(/\s+/)[0] || '';
+  let base = asciiLower(firstName.charAt(0) + firstSurname) || asciiLower(String(emp.dni || ''));
+  if (!base) base = 'trabajador';
+  const taken = new Set(employees.filter((e) => e.id !== emp.id).map((e) => String(e.username || '').toLowerCase()));
+  let candidate = base;
+  let n = 2;
+  while (taken.has(candidate)) candidate = `${base}${n++}`;
+  return candidate;
+}
+
+function initialWorkerPassword(dni: string): string {
+  return `Drac${dni}!`;
+}
+
+async function ensureWorkerAccount(empInput: any): Promise<'created' | 'exists' | 'skipped'> {
+  const dni = String(empInput?.dni || '').trim();
+  if (!empInput?.id || !/^\d{8,15}$/.test(dni)) return 'skipped';
+  if (payloadDisablesEmployee(empInput)) return 'skipped';
+  let created = false;
+  // Se cifra antes de leer el padrón para que la lectura-escritura sea inmediata (sin pisar otros cambios).
+  const initialHash = await hashPasswordScrypt(initialWorkerPassword(dni));
+
+  // 1) Padrón local (se usa para iniciar sesión cuando no hay PostgreSQL).
+  const employees = readJsonFile<any[]>(EMPLOYEES_FILE, []);
+  const idx = employees.findIndex((e) => e.id === empInput.id);
+  if (idx === -1) return 'skipped';
+  const emp = employees[idx];
+  const username = String(emp.username || '').trim().toLowerCase() || defaultWorkerUsername(emp, employees);
+  if (!emp.password_hash || !emp.username) {
+    const patch: any = { username };
+    if (!emp.password_hash) {
+      patch.password_hash = initialHash.packed;
+      patch.password_salt = initialHash.salt;
+      patch.password_change_required = true;
+      created = true;
+    }
+    employees[idx] = { ...emp, ...patch };
+    writeJsonFile(EMPLOYEES_FILE, employees);
+  }
+
+  // 2) PostgreSQL: tabla usuarios (la que valida el inicio de sesión).
+  if (isPostgresConfigured()) {
+    const existing = await pgQuery<any>(
+      'SELECT id FROM usuarios WHERE trabajador_id = $1 OR lower(username) = lower($2) LIMIT 1',
+      [emp.id, username]
+    );
+    if (existing.rows.length === 0) {
+      await ensureTrabajadorInPostgres(emp.id, { getEmployees: () => readJsonFile<any[]>(EMPLOYEES_FILE, []) } as any);
+      const roles = normalizeRoleList(emp.assigned_roles, emp.role);
+      if (!roles.includes('TRABAJADOR')) roles.push('TRABAJADOR');
+      const primaryRole = normalizeRole(emp.role || roles[0]);
+      const h = initialHash;
+      await pgQuery(
+        `INSERT INTO usuarios (username, trabajador_id, email, roles, primary_role, password_algo, password_hash, password_salt, requiere_cambio_password, activo)
+         VALUES ($1, $2, $3, $4::TEXT[], $5, 'scrypt', $6, $7, TRUE, TRUE)
+         ON CONFLICT (username) DO NOTHING`,
+        [username, emp.id, emp.email ? String(emp.email).trim() : null, roles, primaryRole, h.packed, h.salt]
+      );
+      created = true;
+    }
+  }
+  return created ? 'created' : 'exists';
+}
+
+/** Al iniciar: crea la cuenta de los trabajadores ya registrados que todavía no la tienen. */
+async function backfillWorkerAccounts(): Promise<void> {
+  const employees = readJsonFile<any[]>(EMPLOYEES_FILE, []);
+  let createdCount = 0;
+  for (const e of employees) {
+    try {
+      if ((await ensureWorkerAccount(e)) === 'created') createdCount++;
+    } catch (err: any) {
+      console.error(`[CUENTAS] No se pudo crear la cuenta de ${e?.dni || e?.id}:`, err?.message || err);
+    }
+  }
+  if (createdCount > 0) console.log(`[CUENTAS] ${createdCount} cuenta(s) de trabajador creadas (contraseña inicial Drac+DNI+!, cambio obligatorio).`);
+}
+setTimeout(() => { backfillWorkerAccounts(); }, 20 * 1000);
+
 const handleSaveEmployee = (req: express.Request, res: express.Response) => {
   const employees = readJsonFile<any[]>(EMPLOYEES_FILE, []);
   const body = req.body || {};
@@ -2305,6 +2401,10 @@ const handleSaveEmployee = (req: express.Request, res: express.Response) => {
   }
 
   writeJsonFile(EMPLOYEES_FILE, employees);
+  // Cuenta de acceso automática (perfil TRABAJADOR, contraseña inicial Drac+DNI+!).
+  ensureWorkerAccount(normalized).catch((err: any) =>
+    console.error('[CUENTAS] No se pudo crear la cuenta del trabajador:', err?.message || err)
+  );
   const safeData = { ...normalized };
   delete safeData.password_hash;
   delete safeData.password_salt;
@@ -7399,6 +7499,28 @@ app.post('/api/zkteco/device-users/link', async (req, res) => {
 });
 
 // POST /api/zkteco/device-users/:id/clock-name - Edición OPCIONAL, INDEPENDIENTE y SOLO ADMIN del nombre en el reloj físico
+// Nombre para el reloj (dic-2026): si no se indica uno y el usuario del reloj está vinculado a un
+// trabajador, se usa su primer nombre + primer apellido.
+app.post('/api/zkteco/device-users/:id/clock-name', (req, _res, next) => {
+  try {
+    const requested = String(req.body?.clock_name ?? req.body?.user_name ?? '').trim();
+    if (!requested) {
+      const deviceUsers = readJsonFile<any[]>(DEVICE_USERS_FILE, []);
+      const du = deviceUsers.find((d) => String(d.id) === String(req.params.id));
+      const emps = readJsonFile<any[]>(EMPLOYEES_FILE, []);
+      const emp = du
+        ? emps.find((e) => (du.employee_id && e.id === du.employee_id) || (du.employee_dni && e.dni === du.employee_dni))
+        : null;
+      const suggested = emp ? buildClockDisplayName(emp) : '';
+      if (suggested) req.body = { ...(req.body || {}), clock_name: suggested, user_name: suggested };
+    }
+  } catch (err: any) {
+    console.error('[RELOJ] No se pudo calcular el nombre sugerido:', err?.message || err);
+  }
+  next();
+});
+
+
 app.post('/api/zkteco/device-users/:id/clock-name', async (req, res) => {
   const authClaims = getAuthClaims(req);
   const userRole = authClaims?.primary_role || 'TRABAJADOR';

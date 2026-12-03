@@ -347,3 +347,23 @@ export function matchesSearch(target: string | null | undefined, query: string |
   const normQuery = normalizeSearchTerm(query);
   return normTarget.includes(normQuery);
 }
+
+/**
+ * Nombre que se guarda en el reloj ZKTeco: primer nombre + primer apellido.
+ * "Juan Carlos" + "Pérez Rojas" -> "JUAN PEREZ"; con un solo nombre: "Rosa" + "Díaz" -> "ROSA DIAZ".
+ * En mayúsculas, sin tildes (el reloj no las muestra bien) y con un máximo de 24 caracteres.
+ */
+export function buildClockDisplayName(emp: any): string {
+  if (!emp) return '';
+  const firstWord = (value: any) => String(value || '').trim().split(/\s+/)[0] || '';
+  const firstName = firstWord(emp.first_name || emp.nombres);
+  const firstSurname = firstWord(emp.apellido_paterno) || firstWord(emp.last_name || emp.apellidos);
+  return [firstName, firstSurname]
+    .filter(Boolean)
+    .join(' ')
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .toUpperCase()
+    .slice(0, 24)
+    .trim();
+}

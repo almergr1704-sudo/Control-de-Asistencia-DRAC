@@ -748,7 +748,7 @@ export interface LocalCalculatorDeps {
  * Los trabajadores se registran desde la pantalla en el almacenamiento JSON; en modo PostgreSQL
  * se copian a la tabla trabajadores la primera vez que se calcula su asistencia (sin inventar datos).
  */
-async function ensureTrabajadorInPostgres(employeeId: string, deps?: LocalCalculatorDeps): Promise<void> {
+export async function ensureTrabajadorInPostgres(employeeId: string, deps?: LocalCalculatorDeps): Promise<void> {
   const exists = await pgQuery<{ id: string }>('SELECT id FROM trabajadores WHERE id = $1 LIMIT 1', [employeeId]);
   if (exists.rows.length > 0 || !deps) return;
   const emp: any = deps.getEmployees().find((e: any) => String(e.id) === String(employeeId));
